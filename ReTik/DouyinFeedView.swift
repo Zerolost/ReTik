@@ -1,0 +1,6664 @@
+
+
+
+
+
+
+
+import QuartzCore
+import SwiftUI
+import Combine
+import WebKit
+import AVFoundation
+import PhotosUI
+
+
+
+struct DYAweme: Identifiable, Codable, Equatable, Sendable {
+    let id: String
+    let desc: String
+    let width: Double
+    let height: Double
+    let duration: Double
+    let play: String?
+
+    var playAlt: String? = nil
+
+    var playFast: String? = nil
+
+    var playSaver: String? = nil
+
+    var q: String? = nil
+    let cover: String?
+    let images: [String]
+    let author: Author
+    let stats: Stats
+    let music: String
+
+    var musicURL: String? = nil
+
+    var musicID: String? = nil
+    var mixID: String? = nil
+    var mixName: String? = nil
+
+    let userDigged: Int?
+    let isCollect: Int?
+
+    var awemeType: Int? = nil
+
+    var publishedAt: TimeInterval? = nil
+
+    var publicationCityCode: String? = nil
+    var publicationCountry: String? = nil
+
+    var aiDeclaration: String? = nil
+
+    var hashtagNames: [String]? = nil
+
+    var isAd: Bool? = nil
+
+    var live: FeedLive? = nil
+    struct FeedLive: Codable, Hashable, Sendable {
+        let roomID: String
+        var webRid: String = ""
+        let title: String
+        let owner: String
+        var avatar: String? = nil
+        var cover: String? = nil
+        var viewers: String = ""
+        var hls: [String: String] = [:]
+        var flv: [String: String] = [:]
+        var portrait: Bool = true
+        var def: String? = nil
+        var ownerSec: String? = nil
+        var ownerUID: String? = nil
+        var ownerFollow: Int? = nil
+    }
+
+    var product: Product? = nil
+    struct Product: Codable, Hashable, Sendable {
+        let id: String
+        let title: String
+        var image: String? = nil
+        var sales: Int? = nil
+
+        var promotionId: String? = nil
+
+        let detailURL: String
+    }
+
+    func publicationText(now: Date = Date()) -> String? {
+        guard let publishedAt, publishedAt.isFinite, publishedAt > 0,
+              publishedAt <= now.timeIntervalSince1970 else { return nil }
+        let age = now.timeIntervalSince1970 - publishedAt
+        if age < 60 { return "刚刚发布" }
+        if age < 3600 { return "\(Int(age / 60))分钟前发布" }
+        if age < 86400 { return "\(Int(age / 3600))小时前发布" }
+        if age < 604800 { return "\(Int(age / 86400))天前发布" }
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "zh_CN")
+        formatter.dateFormat = "yyyy-MM-dd"
+        return formatter.string(from: Date(timeIntervalSince1970: publishedAt)) + " 发布"
+    }
+
+    func metadataText(now: Date = Date()) -> String? {
+        let parts = [isAd == true ? "广告" : nil, publicationText(now: now), aiDeclaration?.trimmingCharacters(in: .whitespacesAndNewlines)]
+            .compactMap { $0 }.filter { !$0.isEmpty }
+        return parts.isEmpty ? nil : parts.joined(separator: " · ")
+    }
+
+    struct Author: Codable, Hashable { let name: String; let avatar: String?; let secUid: String?; var uid: String? = nil; var follow: Int? = nil; var follower: Int? = nil }
+    struct Stats: Codable, Equatable { let digg: Int; let comment: Int; let collect: Int; let share: Int; var play: Int? = nil }
+
+
+    var isTallFrame: Bool { height > width * 1.05 }
+    var videoAspect: Double {
+        guard width.isFinite, height.isFinite, width > 0, height > 0 else { return 0 }
+        return width / height
+    }
+    var webURL: URL { URL(string: "https://www.douyin.com/video/\(id)")! }
+}
+
+
+enum DYActionResult {
+    case ok
+    case notLoggedIn
+    case failed(String)
+}
+
+struct DYActionResp: Decodable {
+    let status: Int
+    let statusCode: Int?
+    let msg: String?
+    enum CodingKeys: String, CodingKey { case status, statusCode = "statusCode", msg }
+}
+
+struct DYComment: Identifiable, Decodable, Equatable {
+    let id: String
+    let text: String
+    let name: String
+    let avatar: String?
+    let digg: Int
+    let time: Double
+    let replies: Int
+    let ip: String?
+
+    var sec: String? = nil
+
+    var userDigged: Int? = nil
+
+    var images: [DYCommentImage]? = nil
+    var sticker: DYCommentImage? = nil
+
+    var pinned: [DYComment]? = nil
+
+    var parent: String? = nil
+
+    var uid: String? = nil
+    var replyTo: String? = nil
+}
+
+
+struct DYCommentImage: Decodable, Equatable, Hashable {
+    let thumb: String
+    let full: String
+    let w: Double
+    let h: Double
+}
+
+struct DYLiveRoom: Identifiable, Decodable, Equatable {
+    let id: String
+    let webRid: String
+    let title: String
+    let owner: String
+    let avatar: String?
+    let cover: String?
+    let viewers: String
+    var hls: [String: String]
+    var flv: [String: String]? = nil
+    let portrait: Bool
+    var def: String? = nil
+
+    var ownerSec: String? = nil
+    var ownerUID: String? = nil
+    var ownerFollow: Int? = nil
+
+
+    var ownerAuthor: DYAweme.Author? {
+        guard let sec = ownerSec, !sec.isEmpty else { return nil }
+        return DYAweme.Author(name: owner, avatar: avatar, secUid: sec,
+                              uid: ownerUID?.isEmpty == false ? ownerUID : nil, follow: ownerFollow)
+    }
+
+
+    var hasFLV: Bool { !(flv ?? [:]).isEmpty }
+
+    var bestHLS: URL? {
+        for k in ["HD1", "FULL_HD1", "SD2", "SD1"] { if let s = hls[k], let u = URL(string: s) { return u } }
+        return hls.values.first.flatMap(URL.init(string:))
+    }
+    var webURL: URL { URL(string: "https://live.douyin.com/\(webRid)")! }
+}
+
+extension DYLiveRoom {
+    var followMetadata: DYFollowMetadata {
+        DYFollowMetadata(id: id, webRid: webRid, title: title, owner: owner, avatar: avatar, cover: cover, viewers: viewers, portrait: portrait,
+                         ownerSec: ownerSec, ownerUID: ownerUID, ownerFollow: ownerFollow)
+    }
+
+    init(_ metadata: DYFollowMetadata) {
+        self.init(id: metadata.id, webRid: metadata.webRid, title: metadata.title, owner: metadata.owner,
+                  avatar: metadata.avatar, cover: metadata.cover, viewers: metadata.viewers, hls: [:], portrait: metadata.portrait,
+                  ownerSec: metadata.ownerSec, ownerUID: metadata.ownerUID, ownerFollow: metadata.ownerFollow)
+    }
+
+    init(playback resolved: DYLiveRoom, fallback: DYLiveRoom) {
+        let meta = resolved.followMetadata.fillingEmpty(from: fallback.followMetadata)
+        self.init(id: meta.id, webRid: meta.webRid, title: meta.title, owner: meta.owner, avatar: meta.avatar,
+                  cover: meta.cover, viewers: meta.viewers, hls: resolved.hls, flv: resolved.flv, portrait: meta.portrait, def: resolved.def,
+                  ownerSec: meta.ownerSec, ownerUID: meta.ownerUID, ownerFollow: meta.ownerFollow)
+    }
+}
+
+private struct DYLiveResp: Decodable { let status: Int; let items: [DYLiveRoom] }
+
+struct DYFollowLiveResult: Equatable {
+    var kind: DYFollowLiveKind
+    var items: [DYLiveRoom]
+    var status: Int
+    var stats: DYFollowLiveStats?
+    var fromCache = false
+    var stale = false
+}
+
+private struct DYFollowLivePayload: Decodable {
+    let status: Int
+    let items: [DYLiveRoom]
+    let stats: DYFollowLiveStats?
+}
+
+
+
+struct DYLiveZone: Hashable {
+    let id: String, type: String, name: String
+    static let all: [DYLiveZone] = [
+        ("1010017", "无畏契约"), ("1011032", "三角洲行动"), ("1010045", "王者荣耀"), ("1010014", "英雄联盟"),
+        ("1010032", "和平精英"), ("1010037", "穿越火线"), ("1010026", "绝地求生"), ("1010146", "QQ飞车端游"),
+    ].map { DYLiveZone(id: $0.0, type: "1", name: $0.1) }
+}
+
+private struct DYFeedPage: Decodable { let status: Int; let items: [DYAweme]; let hasMore: Bool; let msg: String?; var diag: String? = nil; var mix: String? = nil }
+private struct DYCommentPage: Decodable { let status: Int; let items: [DYComment]; let cursor: Int; let hasMore: Bool; let total: Int; let msg: String? }
+
+enum DYError: LocalizedError {
+    case notReady, blocked(String), bad(String)
+    var errorDescription: String? {
+        switch self {
+        case .notReady: "抖音页面还没加载好"
+        case .blocked(let m): "抖音拦截了请求（\(m)），在「网页版」里过一下验证或登录后重试"
+        case .bad(let m): m
+        }
+    }
+}
+
+
+
+@MainActor
+final class DouyinBridge: NSObject, ObservableObject, WKNavigationDelegate {
+    @Published private(set) var ready = false
+
+
+    @Published private(set) var signReady = false
+
+    @Published private(set) var signStartedAt = Date()
+    private var signGen = 0
+    private var signPreparing = false
+
+    @Published private(set) var followSession = 0
+    @Published private(set) var authorFollowStates: [String: Bool] = [:]
+
+    func rememberFollow(_ author: DYAweme.Author, followed: Bool) {
+        if let sec = author.secUid, !sec.isEmpty { authorFollowStates[sec] = followed }
+        if let uid = author.uid, !uid.isEmpty { authorFollowStates[uid] = followed }
+    }
+    let web: WKWebView
+    private var readyWaiters: [CheckedContinuation<Void, Never>] = []
+
+    private let startURL: URL
+    private var liveContext: DouyinBridge?
+
+    override convenience init() {
+        self.init(startURL: URL(string: "https://www.douyin.com/jingxuan")!)
+    }
+
+
+    static weak var primary: DouyinBridge?
+
+    init(startURL: URL) {
+        self.startURL = startURL
+        let cfg = WKWebViewConfiguration()
+        cfg.websiteDataStore = .default()
+
+
+        cfg.mediaTypesRequiringUserActionForPlayback = .all
+        cfg.allowsInlineMediaPlayback = true
+        cfg.allowsPictureInPictureMediaPlayback = false
+        cfg.userContentController.addUserScript(WKUserScript(source: Self.noMediaJS, injectionTime: .atDocumentStart, forMainFrameOnly: false))
+        DYTrustLogin.install(in: cfg)
+        DYLogoutBlock.install(in: cfg)
+        DYKeyStateProbe.install(in: cfg, tag: "signer")
+        DYWriteCapture.install(in: cfg)
+        DYIMSendCapture.install(in: cfg)
+        cfg.userContentController.addUserScript(WKUserScript(source: Self.beatWatchJS, injectionTime: .atDocumentStart, forMainFrameOnly: true))
+        web = WKWebView(frame: CGRect(x: 0, y: 0, width: 1200, height: 800), configuration: cfg)
+        web.customUserAgent = DouyinWeb.userAgent
+        super.init()
+        web.navigationDelegate = self
+        if Self.primary == nil, startURL.host == "www.douyin.com" { Self.primary = self }
+        reload()
+    }
+
+    func reload() {
+        #if DEBUG
+
+        if ProcessInfo.processInfo.environment["RETIK_HASHTAG_FIXTURE"] == "1" {
+            ready = true
+
+            if let d = ProcessInfo.processInfo.environment["RETIK_SIGN_DELAY"].flatMap(Double.init), d > 0 {
+                signReady = false
+                signStartedAt = Date()
+                UserDefaults.standard.set(d, forKey: Self.signSecsKey)
+                Task { @MainActor in try? await Task.sleep(for: .seconds(d)); self.signReady = true; DYLiveModel.log("DDSIGN ready fixture") }
+            } else {
+                signReady = true
+            }
+            return
+        }
+        #endif
+        authorFollowStates = [:]
+        followSessionCache.invalidate()
+        followSession = followSessionCache.generation
+        ready = false
+        markSignPending()
+        web.load(URLRequest(url: startURL))
+        liveContext?.reload()
+    }
+
+
+    private func callLive(_ body: String, args: [String: Any]) async throws -> Data {
+        if liveContext == nil {
+            let context = DouyinBridge(startURL: URL(string: "https://live.douyin.com/")!)
+            context.web.frame = CGRect(x: 0, y: 0, width: 1200, height: 800)
+            web.superview?.addSubview(context.web)
+            liveContext = context
+        }
+        guard let context = liveContext, context.web.superview != nil else { throw DYError.notReady }
+        return try await context.call(body, args: args, attempts: 1)
+    }
+
+    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { [weak self] in
+            guard let self else { return }
+            self.ready = true
+            self.readyWaiters.forEach { $0.resume() }
+            self.readyWaiters.removeAll()
+
+
+
+            Task { @MainActor in
+                #if DEBUG
+                if ProcessInfo.processInfo.environment["RETIK_HOOKPROBE"] == "1" {
+                    DYLiveModel.log("DDHOOK start \(await self.writeHookState())")
+                    if self.startURL.host == "www.douyin.com", !Self.hookProbeStarted {
+                        Self.hookProbeStarted = true
+                        Task { @MainActor in try? await Task.sleep(nanoseconds: 3_000_000_000); _ = await self.ensureWriteReady() }
+                    }
+                }
+                #endif
+                let gen = self.signGen
+                let hooked = await self.waitWriteHooks(seconds: 10)
+                let state = await self.writeHookState()
+                if hooked { await self.finishSigning(gen: gen) }
+                self.web.evaluateJavaScript(Self.quietPageJS) { r, _ in
+                    DYLiveModel.log("DDQUIET \(r.map { String(describing: $0) } ?? "nil") hooked=\(hooked) \(state) \(self.startURL.host ?? "")")
+                }
+            }
+        }
+    }
+
+    #if DEBUG
+    private static var hookProbeStarted = false
+    #endif
+
+
+
+    static let beatWatchJS = #"""
+    (() => { try { window.__ddBeatAt = 0;
+      const seen = l => { for (const e of l) if (/\/passport\/token\/beat\/web/.test(e.name) && e.responseEnd > 0) window.__ddBeatAt = Date.now(); };
+      new PerformanceObserver(x => seen(x.getEntries())).observe({ type: 'resource', buffered: true }); } catch (e) {} })();
+    """#
+
+    private func markSignPending() {
+        signGen += 1
+        signStartedAt = Date()
+        if signReady { signReady = false }
+    }
+
+
+    static let signSecsKey = "retik_sign_secs_v1"
+    var signEstimateSecs: Double {
+        let v = UserDefaults.standard.double(forKey: Self.signSecsKey)
+        return v > 0 ? v : 12
+    }
+
+    func signSecondsLeft(now: Date = Date()) -> Int? {
+        let left = signEstimateSecs - now.timeIntervalSince(signStartedAt)
+        return left > 0.5 ? Int(left.rounded(.up)) : nil
+    }
+
+
+    private func finishSigning(gen: Int) async {
+        guard startURL.host == "www.douyin.com", gen == signGen, !signReady else { return }
+        let t0 = Date()
+        var beat = false
+        while Date().timeIntervalSince(t0) < 12, gen == signGen {
+            let at = (try? await web.evaluateJavaScript("window.__ddBeatAt || 0")) as? Double ?? 0
+            if at > 0 { beat = true; break }
+            try? await Task.sleep(nanoseconds: 300_000_000)
+        }
+        guard gen == signGen else { return }
+        if beat { try? await Task.sleep(nanoseconds: 500_000_000) }
+        guard gen == signGen, !signReady else { return }
+        signReady = true
+        #if DEBUG
+
+        if DYWriteCapture.dryRun, let aw = ProcessInfo.processInfo.environment["RETIK_CAPTURE_PUBLISH"], !aw.isEmpty {
+            Task { @MainActor in
+                _ = try? await self.call(Self.capturePublishJS, args: ["id": aw, "text": "dryrun", "reply": "0", "replyTo": "0",
+                                                                     "imgUri": "", "imgW": "0", "imgH": "0", "imgFmt": ""], attempts: 1)
+
+                await DYWriteCapture.logNative(path: "/aweme/v1/web/comment/publish", web: self.web, now: DYWriteCapture.lastWebTimestamp())
+                DYLiveModel.log("DDCAPTURE publish dry-run done")
+            }
+        }
+        #endif
+
+        let took = min(max(Date().timeIntervalSince(signStartedAt), 3), 30)
+        let old = UserDefaults.standard.double(forKey: Self.signSecsKey)
+        UserDefaults.standard.set(old > 0 ? (old + took) / 2 : took, forKey: Self.signSecsKey)
+        DYLiveModel.log("DDSIGN ready took=\(Int(took))s beat=\(beat ? 1 : 0) waitMs=\(Int(Date().timeIntervalSince(t0) * 1000))")
+    }
+
+
+    func prepareSigning() async {
+        guard !signReady, !signPreparing else { return }
+        #if DEBUG
+        if ProcessInfo.processInfo.environment["RETIK_HASHTAG_FIXTURE"] == "1" { return }
+        #endif
+        signPreparing = true
+        defer { signPreparing = false }
+        if await ensureWriteReady() { await finishSigning(gen: signGen) }
+    }
+
+
+    private static let hookStateJS = #"""
+    (() => { const n = f => { try { return !/native code/.test(f().toString()) } catch (e) { return false } };
+      return 'a' + (typeof window.byted_acrawler !== 'undefined' ? 1 : 0) + 'x' + (n(() => XMLHttpRequest.prototype.send) ? 1 : 0)
+        + 'f' + (n(() => window.fetch) ? 1 : 0); })()
+    """#
+
+
+    func writeHookState() async -> String {
+        ((try? await web.evaluateJavaScript(Self.hookStateJS)) as? String) ?? "?"
+    }
+
+    func writeHooksReady() async -> Bool { await writeHookState() == "a1x1f1" }
+
+    @discardableResult
+    func waitWriteHooks(seconds: Double) async -> Bool {
+        let end = Date().addingTimeInterval(seconds)
+        while Date() < end {
+            if await writeHooksReady() { return true }
+            try? await Task.sleep(nanoseconds: 250_000_000)
+        }
+        return false
+    }
+
+
+
+
+    @discardableResult
+    func ensureWriteReady() async -> Bool {
+
+        if await MainActor.run(body: { DYNativeTicket.hasTicket }) { return true }
+        await waitReady()
+        if await waitWriteHooks(seconds: 2) { return true }
+        for round in 1...3 {
+            DYLiveModel.log("DDSEND rearm round=\(round) state=\(await writeHookState())")
+
+            ready = false
+            markSignPending()
+            web.load(URLRequest(url: startURL))
+            await waitReady()
+            if await waitWriteHooks(seconds: 8) {
+                DYLiveModel.log("DDSEND rearm ok round=\(round)")
+                return true
+            }
+        }
+        DYLiveModel.log("DDSEND rearm gave-up state=\(await writeHookState())")
+        return false
+    }
+
+    func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction,
+                 decisionHandler: @escaping @MainActor (WKNavigationActionPolicy) -> Void) {
+        let s = action.request.url?.scheme?.lowercased() ?? ""
+        decisionHandler(["http", "https", "about", "blob", "data"].contains(s) ? .allow : .cancel)
+    }
+
+    private func waitReady() async {
+        if ready { return }
+        await withCheckedContinuation { readyWaiters.append($0) }
+    }
+
+
+    func call(_ body: String, args: [String: Any], attempts: Int = 3) async throws -> Data {
+        #if DEBUG
+        if ProcessInfo.processInfo.environment["RETIK_HASHTAG_FIXTURE"] == "1" {
+            throw DYError.bad("本地标签回归已禁用网络请求")
+        }
+        #endif
+
+        if DYNative.enabled, let name = DYNativeJS.name(of: body) {
+            if let s = await DYNativeJS.shared.run(prelude: Self.requestJS, body: body, args: args, name: name),
+               let d = s.data(using: .utf8) {
+                return d
+            }
+            if DYNative.nativeOnly { throw DYError.bad("原生接口失败：\(name)") }
+        } else if DYNative.nativeOnly, !DYNativeJS.isPageOnly(body), !(body.contains("'POST'") || body.contains("\"POST\"")) {
+
+            let tag = body.range(of: #"/(aweme|webcast|web)/v\d/[a-zA-Z0-9_/]+"#, options: .regularExpression).map { String(body[$0]) } ?? "页面脚本"
+            DYLiveModel.log("DDNATIVEJS needs-page \(tag)")
+            throw DYError.bad("这项还没接原生：\(tag)")
+        }
+        await waitReady()
+        var lastErr: Error = DYError.notReady
+        for attempt in 0..<attempts {
+            do {
+
+                let r = try await web.callAsyncJavaScript(Self.requestJS + body, arguments: args, contentWorld: .page)
+                guard let s = r as? String, let d = s.data(using: .utf8) else { throw DYError.bad("返回为空") }
+                return d
+            } catch {
+                lastErr = error
+                #if DEBUG
+                DYLiveModel.log("DDCALL err code=\(String(describing: (error as? WKError)?.code)) \(error.localizedDescription) attempt=\(attempt)")
+                #endif
+                try? await Task.sleep(nanoseconds: UInt64(600_000_000 * (attempt + 1)))
+            }
+        }
+        throw lastErr
+    }
+
+    private var refreshIndex = 1
+
+    static let installTime: Int = {
+        let k = "douyin_install_time_v1"
+        let v = UserDefaults.standard.integer(forKey: k)
+        if v > 0 { return v }
+        let now = Int(Date().timeIntervalSince1970)
+        UserDefaults.standard.set(now, forKey: k)
+        return now
+    }()
+
+
+
+    func reportWatch(_ a: DYAweme, preID: String?, preSeen: Bool) async {
+        let d = try? await call(Self.watchJS, args: [
+            "id": a.id, "type": String(a.awemeType ?? 0), "author": a.author.uid ?? "",
+            "pre": preID ?? "", "seen": preSeen ? "1" : "0"], attempts: 1)
+        #if DEBUG
+        DYLiveModel.log("DDWATCH \(a.id) \(d.flatMap { String(data: $0, encoding: .utf8) } ?? "fail")")
+        #endif
+    }
+
+    var selfSecCache: String?
+
+
+    static var composerNoMediaJS: String { noMediaJS }
+
+    private static let noMediaJS = """
+    (() => {
+      const P = HTMLMediaElement.prototype;
+      P.play = function () { try { this.muted = true; this.pause(); } catch (e) {} return Promise.resolve(); };
+      const V = HTMLVideoElement.prototype;
+
+      V.webkitEnterFullscreen = V.webkitEnterFullScreen = function () {};
+      for (const key of ['requestFullscreen', 'webkitRequestFullscreen', 'webkitRequestFullScreen']) {
+        Element.prototype[key] = function () { return Promise.resolve(); };
+      }
+      const kill = () => document.querySelectorAll('video,audio').forEach(v => { try {
+        v.muted = true; v.pause(); v.removeAttribute('autoplay'); v.preload = 'none';
+        v.playsInline = true; v.setAttribute('playsinline', ''); v.setAttribute('webkit-playsinline', '');
+      } catch (e) {} });
+      const observe = () => {
+        kill();
+        if (document.documentElement) new MutationObserver(kill).observe(document.documentElement, { childList: true, subtree: true });
+      };
+      document.addEventListener('DOMContentLoaded', observe);
+      if (document.documentElement) observe();
+    })();
+    """
+
+    func fetchFeed() async throws -> (items: [DYAweme], hasMore: Bool) {
+        refreshIndex += 1
+        #if DEBUG
+
+        if let n = ProcessInfo.processInfo.environment["RETIK_FAIL_FEED"].flatMap(Int.init), refreshIndex <= n + 1 {
+            DYLiveModel.log("DDFEED idx=\(refreshIndex) tab s=-1 signed=false len=0 more=false msg= (RETIK_FAIL_FEED)")
+            throw DYError.blocked("HTTP -1")
+        }
+        #endif
+        let args: [String: Any] = ["refresh": String(refreshIndex), "install": String(Self.installTime),
+                                   "pull": refreshIndex <= 2 ? "0" : "2"]
+        let p = try JSONDecoder().decode(DYFeedPage.self, from: try await call(Self.tabFeedJS, args: args))
+        DYLiveModel.log("DDFEED idx=\(refreshIndex) \(p.diag ?? "-") more=\(p.hasMore) msg=\(p.msg ?? "-")")
+        if let mix = p.mix { DYLiveModel.log("DDFEEDMIX idx=\(refreshIndex) \(mix)") }
+        guard p.status == 200 else { throw DYError.blocked("HTTP \(p.status)") }
+        if p.items.isEmpty, let m = p.msg, !m.isEmpty { throw DYError.blocked(m) }
+        return (p.items, p.hasMore)
+    }
+
+
+    func digg(_ id: String, like: Bool) async throws -> DYActionResult {
+        let d = try await call(Self.diggJS, args: ["id": id, "type": like ? "1" : "0"])
+        let r = try JSONDecoder().decode(DYActionResp.self, from: d)
+        #if DEBUG
+        ddWrite("DDACT digg id=\(id) like=\(like) status=\(r.status) code=\(r.statusCode ?? -1) msg=\(r.msg ?? "-")")
+        #endif
+        return Self.interpret(r)
+    }
+
+
+    func dislike(_ id: String) async throws -> DYActionResult {
+        let d = try await call(Self.dislikeJS, args: ["id": id], attempts: 2)
+        let r = try JSONDecoder().decode(DYActionResp.self, from: d)
+        #if DEBUG
+        ddWrite("DDACT dislike id=\(id) status=\(r.status) code=\(r.statusCode ?? -1) msg=\(r.msg ?? "-")")
+        #endif
+        return Self.interpret(r)
+    }
+
+
+    private static func interpret(_ r: DYActionResp) -> DYActionResult {
+        if r.status == 200, (r.statusCode ?? 0) == 0 { return .ok }
+        if r.statusCode == 8 || (r.msg ?? "").contains("未登录") { return .notLoggedIn }
+        return .failed(r.msg?.isEmpty == false ? r.msg! : "HTTP \(r.status) / code \(r.statusCode ?? -1)")
+    }
+
+
+    func favorite(_ id: String, add: Bool) async throws -> DYActionResult {
+        #if DEBUG
+        ddWrite("DDACT fav start id=\(id) add=\(add)")
+        #endif
+        let d = try await call(Self.favJS, args: ["id": id, "action": add ? "1" : "0"])
+        #if DEBUG
+        ddWrite("DDACT fav raw \(String(data: d, encoding: .utf8)?.prefix(200) ?? "-")")
+        #endif
+        let r = try JSONDecoder().decode(DYActionResp.self, from: d)
+        #if DEBUG
+        ddWrite("DDACT fav id=\(id) add=\(add) status=\(r.status) code=\(r.statusCode ?? -1) msg=\(r.msg ?? "-")")
+        #endif
+        return Self.interpret(r)
+    }
+
+    #if DEBUG
+
+    func debugQRLogin() async {
+        await waitReady()
+        let getJS = #"""
+        const r = await fetch('https://sso.douyin.com/get_qrcode/?service=' + encodeURIComponent('https://www.douyin.com') + '&need_logo=false&need_short_url=false&aid=6383&account_sdk_source=sso&language=zh', { credentials: 'include' });
+        const t = await r.text();
+        return t;
+        """#
+        guard let raw = try? await web.callAsyncJavaScript(getJS, arguments: [:], contentWorld: .page) as? String,
+              let d = raw.data(using: .utf8),
+              let j = try? JSONSerialization.jsonObject(with: d) as? [String: Any],
+              let data = j["data"] as? [String: Any],
+              let b64 = data["qrcode"] as? String, let token = data["token"] as? String,
+              let png = Data(base64Encoded: b64) else {
+            DYLiveModel.log("DDQR get 失败 \((try? await web.callAsyncJavaScript(getJS, arguments: [:], contentWorld: .page)) as? String ?? "nil")")
+            return
+        }
+        let u = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0].appendingPathComponent("qr.png")
+        try? png.write(to: u)
+        DYLiveModel.log("DDQR 二维码已生成 token=\(token.prefix(8))")
+        let checkJS = #"""
+        const r = await fetch('https://sso.douyin.com/check_qrconnect/?service=' + encodeURIComponent('https://www.douyin.com') + '&token=' + token + '&need_logo=false&aid=6383&account_sdk_source=sso&language=zh', { credentials: 'include' });
+        return await r.text();
+        """#
+        for _ in 0..<100 {
+            try? await Task.sleep(nanoseconds: 3_000_000_000)
+            guard let s = try? await web.callAsyncJavaScript(checkJS, arguments: ["token": token], contentWorld: .page) as? String,
+                  let cd = s.data(using: .utf8), let cj = try? JSONSerialization.jsonObject(with: cd) as? [String: Any],
+                  let dd = cj["data"] as? [String: Any] else { continue }
+            let st = "\(dd["status"] ?? "?")"
+            DYLiveModel.log("DDQR status=\(st)")
+            if let redirect = dd["redirect_url"] as? String, let ru = URL(string: redirect), !redirect.isEmpty {
+                DYLiveModel.log("DDQR 已确认，跳转落 cookie")
+                web.load(URLRequest(url: ru))
+                try? await Task.sleep(nanoseconds: 8_000_000_000)
+                reload()
+                try? await Task.sleep(nanoseconds: 6_000_000_000)
+                if let me = try? await selfProfile() { DYLiveModel.log("DDQR 登录成功 \(me.name)") }
+                else { DYLiveModel.log("DDQR 跳转后仍未登录") }
+                return
+            }
+            if st == "5" || st == "4" { DYLiveModel.log("DDQR 二维码过期"); return }
+        }
+    }
+
+
+    func debugExportCookies() async {
+        let store = WKWebsiteDataStore.default().httpCookieStore
+        let cs = await store.allCookies().filter { $0.domain.contains("douyin") }
+        let arr: [[String: Any]] = cs.map { c in
+            var p: [String: Any] = ["name": c.name, "value": c.value, "domain": c.domain, "path": c.path,
+                                    "secure": c.isSecure, "httpOnly": c.isHTTPOnly]
+            if let e = c.expiresDate { p["expires"] = e.timeIntervalSince1970 }
+            return p
+        }
+        let u = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0].appendingPathComponent("dd-cookies.json")
+        if let d = try? JSONSerialization.data(withJSONObject: arr) { try? d.write(to: u) }
+        DYLiveModel.log("DDCK export \(arr.count) sessionid=\(cs.contains { $0.name == "sessionid" })")
+    }
+
+    func debugImportCookies() async {
+        let u = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0].appendingPathComponent("dd-cookies.json")
+        guard let d = try? Data(contentsOf: u), let arr = try? JSONSerialization.jsonObject(with: d) as? [[String: Any]] else {
+            DYLiveModel.log("DDCK import 没有文件"); return
+        }
+        let store = WKWebsiteDataStore.default().httpCookieStore
+        var n = 0
+        for p in arr {
+            var props: [HTTPCookiePropertyKey: Any] = [.name: p["name"] ?? "", .value: p["value"] ?? "",
+                                                      .domain: p["domain"] ?? "", .path: p["path"] ?? "/"]
+            if (p["secure"] as? Bool) == true { props[.secure] = "TRUE" }
+            if (p["httpOnly"] as? Bool) == true { props[HTTPCookiePropertyKey("HttpOnly")] = "TRUE" }
+            if let e = p["expires"] as? Double { props[.expires] = Date(timeIntervalSince1970: e) }
+            if let c = HTTPCookie(properties: props) { await store.setCookie(c); n += 1 }
+        }
+        try? FileManager.default.removeItem(at: u)
+        DYLiveModel.log("DDCK import \(n)")
+        reload()
+        try? await Task.sleep(nanoseconds: 8_000_000_000)
+        if let me = try? await selfProfile() { DYLiveModel.log("DDCK 登录成功 \(me.name)") } else { DYLiveModel.log("DDCK 导入后仍未登录") }
+    }
+
+
+    func probe(_ body: String) async -> String {
+        (try? await call(body, args: [:])).flatMap { String(data: $0, encoding: .utf8) } ?? "ERR"
+    }
+    #endif
+
+
+    func isLoggedIn() async -> Bool {
+        let r = try? await web.callAsyncJavaScript(Self.loginJS, arguments: [:], contentWorld: .page)
+        let s = (r as? String) ?? ""
+        #if DEBUG
+        ddWrite("DDACT login check -> \(s)")
+        #endif
+        return s.contains("sessionid") || s == "1"
+    }
+
+
+
+    func fetchComments(_ id: String, cursor: Int, insert: String? = nil) async throws -> (items: [DYComment], cursor: Int, hasMore: Bool, total: Int) {
+
+        if DYNative.enabled, let p = await DYNative.comments(id, cursor: cursor, insert: insert) { return p }
+        if DYNative.nativeOnly { throw DYError.bad("原生接口失败：评论") }
+        let d = try await call(Self.commentJS, args: ["id": id, "cursor": String(cursor), "ins": insert ?? ""])
+        let p = try JSONDecoder().decode(DYCommentPage.self, from: d)
+        guard p.status == 200 else { throw DYError.blocked("HTTP \(p.status)") }
+        let withImg = p.items.filter { !($0.images ?? []).isEmpty }.count
+        let withStk = p.items.filter { $0.sticker != nil }.count
+        if withImg + withStk > 0 { DYLiveModel.log("DDCOMMENTIMG aweme=\(id) n=\(p.items.count) images=\(withImg) stickers=\(withStk)") }
+        return (p.items, p.cursor, p.hasMore, p.total)
+    }
+
+    private var liveMaxTime = "0"
+    private var liveOffset = 0
+    private var liveCursorGeneration = UUID()
+
+
+    func fetchFollowLive() async throws -> [DYLiveRoom] {
+        let result = await followLiveResult()
+        switch result.kind {
+        case .rooms:
+            return result.items
+        case .nobodyLive, .filtered:
+            return []
+        case .notLoggedIn:
+            throw DYError.blocked("HTTP 401")
+        case .decodeFailed, .unexpectedShape:
+            throw DYError.bad("直播数据无法解析")
+        case .requestFailed:
+            throw DYError.blocked(result.status == 200 ? "连接失败" : "HTTP \(result.status)")
+        }
+    }
+
+
+
+    func followLiveResult(ignoreCache: Bool = false) async -> DYFollowLiveResult {
+        let generation = followSessionCache.generation
+        if !ignoreCache, let cached = followSessionCache.cachedItems(now: Date()) {
+            let rooms = DYFollowLiveIdentity.unique(cached.map { DYLiveRoom($0) }, id: \.id, webRid: \.webRid)
+            DYLiveModel.log("DDFOLLOWLIVE outcome=rooms source=cache n=\(rooms.count) listRequests=0 detailRequests=0")
+            return DYFollowLiveResult(kind: .rooms, items: rooms, status: 200, stats: nil, fromCache: true)
+        }
+        let joining = followSessionCache.beginList(generation: generation)
+        let epoch = followSessionCache.listEpoch
+        if joining, let followLiveTask {
+            let result = await followLiveTask.value
+            return scopedFollowResult(result, generation: generation, epoch: epoch)
+        }
+        followLiveTicket += 1
+        let ticket = followLiveTicket
+        let task = Task { await self.performFollowLive(generation: generation, epoch: epoch) }
+        followLiveTask = task
+        let result = await task.value
+        if followLiveTicket == ticket {
+            followLiveTask = nil
+            followSessionCache.finishList(generation: generation)
+        }
+        return scopedFollowResult(result, generation: generation, epoch: epoch)
+    }
+
+
+    func resolveFollowRoom(webRid: String) async -> DYFollowLiveResult {
+        let generation = followSessionCache.generation
+        let epoch = followSessionCache.listEpoch
+        let result: DYFollowLiveResult
+        if followSessionCache.beginRoom(webRid: webRid), let current = followRoomTask, current.rid == webRid {
+            result = await current.task.value
+        } else {
+            followRoomTicket += 1
+            let ticket = followRoomTicket
+            let task = Task { await self.performFollowRoom(webRid) }
+            followRoomTask = (webRid, ticket, task)
+            result = await task.value
+            if followRoomTask?.ticket == ticket {
+                followRoomTask = nil
+                followSessionCache.finishRoom(webRid: webRid, generation: generation)
+            }
+        }
+        if result.kind == .notLoggedIn {
+            followSessionCache.noteNotLoggedIn(generation: generation, epoch: epoch)
+        }
+        return scopedFollowResult(result, generation: generation, epoch: epoch)
+    }
+
+    private var followLiveTask: Task<DYFollowLiveResult, Never>?
+    private var followLiveTicket = 0
+    private var followSessionCache = DYFollowSessionCache(ttl: 15)
+    private var followRoomTask: (rid: String, ticket: Int, task: Task<DYFollowLiveResult, Never>)?
+    private var followRoomTicket = 0
+
+    private func scopedFollowResult(_ result: DYFollowLiveResult, generation: Int, epoch: Int) -> DYFollowLiveResult {
+        if result.kind == .notLoggedIn, followSessionCache.generation == generation, followSessionCache.listEpoch == epoch {
+            var visible = result
+            visible.items = []
+            visible.stale = false
+            return visible
+        }
+        guard followSessionCache.accepts(generation: generation, epoch: epoch) else {
+            var hidden = result
+            hidden.items = []
+            hidden.stale = true
+            return hidden
+        }
+        return result
+    }
+
+    private func performFollowLive(generation: Int, epoch: Int) async -> DYFollowLiveResult {
+        let started = ProcessInfo.processInfo.systemUptime
+        let data: Data
+        do { data = try await call(DYFollowLiveScripts.list, args: [:], attempts: 2) }
+        catch {
+            DYLiveModel.log("DDFOLLOWLIVE outcome=request_failed listRequests=1 detailRequests=0 elapsed=\(Self.elapsed(since: started))")
+            return DYFollowLiveResult(kind: .requestFailed, items: [], status: -1, stats: nil)
+        }
+        do {
+            let page = try JSONDecoder().decode(DYFollowLivePayload.self, from: data)
+            let items = DYFollowLiveIdentity.unique(page.items, id: \.id, webRid: \.webRid)
+            let kind = DYFollowLiveClassify.kind(status: page.status, itemCount: items.count, stats: page.stats)
+            let stats = page.stats
+            if kind == .rooms, !items.isEmpty {
+                followSessionCache.store(items: items.map(\.followMetadata), generation: generation, epoch: epoch, now: Date())
+            } else if kind == .notLoggedIn {
+                followSessionCache.noteNotLoggedIn(generation: generation, epoch: epoch)
+            }
+            DYLiveModel.log("DDFOLLOWLIVE outcome=\(kind.rawValue) status=\(page.status) http=\(stats?.http ?? -1) code=\(stats?.code.map(String.init) ?? "-") list=\(stats?.list ?? -1) kept=\(items.count) dropped=\(stats?.dropped ?? -1) listRequests=1 detailRequests=0 elapsed=\(Self.elapsed(since: started))")
+            return DYFollowLiveResult(kind: kind, items: kind == .rooms ? items : [], status: page.status, stats: stats)
+        } catch {
+            DYLiveModel.log("DDFOLLOWLIVE outcome=decode_failed listRequests=1 detailRequests=0 elapsed=\(Self.elapsed(since: started))")
+            return DYFollowLiveResult(kind: .decodeFailed, items: [], status: -1, stats: nil)
+        }
+    }
+
+    private func performFollowRoom(_ webRid: String) async -> DYFollowLiveResult {
+        let started = ProcessInfo.processInfo.systemUptime
+        let data: Data
+        do { data = try await call(DYFollowLiveScripts.room, args: ["rid": webRid], attempts: 1) }
+        catch {
+            DYLiveModel.log("DDFOLLOWROOM outcome=request_failed detailRequests=1 elapsed=\(Self.elapsed(since: started))")
+            return DYFollowLiveResult(kind: .requestFailed, items: [], status: -1, stats: nil)
+        }
+        do {
+            let page = try JSONDecoder().decode(DYFollowLivePayload.self, from: data)
+            let decoded = DYFollowLiveClassify.kind(status: page.status, itemCount: page.items.count, stats: page.stats)
+            let playable = page.items.filter { !$0.liveStreams.isEmpty }
+            let kind: DYFollowLiveKind = decoded == .rooms && playable.isEmpty ? .filtered : decoded
+            DYLiveModel.log("DDFOLLOWROOM outcome=\(kind.rawValue) status=\(page.status) detailRequests=1 elapsed=\(Self.elapsed(since: started))")
+            return DYFollowLiveResult(kind: kind, items: kind == .rooms ? playable : [], status: page.status, stats: page.stats)
+        } catch {
+            DYLiveModel.log("DDFOLLOWROOM outcome=decode_failed detailRequests=1 elapsed=\(Self.elapsed(since: started))")
+            return DYFollowLiveResult(kind: .decodeFailed, items: [], status: -1, stats: nil)
+        }
+    }
+
+    private static func elapsed(since started: TimeInterval) -> String {
+        String(format: "%.3f", ProcessInfo.processInfo.systemUptime - started)
+    }
+
+    func fetchLive(reset: Bool, zone: DYLiveZone? = nil) async throws -> [DYLiveRoom] {
+        if reset { liveMaxTime = "0"; liveOffset = 0; liveCursorGeneration = UUID() }
+        let generation = liveCursorGeneration
+        if let zone {
+            let d = try await callLive(Self.zoneJS, args: ["partition": zone.id, "ptype": zone.type, "offset": String(liveOffset)])
+            guard liveCursorGeneration == generation else { return [] }
+            let p = try JSONDecoder().decode(DYLiveResp.self, from: d)
+            guard p.status == 200 else {
+                throw DYError.bad("专区连接失败（HTTP \(p.status)），可打开网页版检查或返回推荐直播")
+            }
+            liveOffset += 15
+            return p.items
+        }
+        let d = try await call(Self.liveJS, args: ["maxtime": liveMaxTime])
+        guard liveCursorGeneration == generation else { return [] }
+        let p = try JSONDecoder().decode(DYLiveResp.self, from: d)
+        guard p.status == 200 else { throw DYError.blocked("HTTP \(p.status)") }
+        liveMaxTime = String(Int(Date().timeIntervalSince1970))
+        return p.items
+    }
+
+
+    private static let zoneJS = #"""
+    const P = { aid: '6383', app_name: 'douyin_web', live_id: '1', device_platform: 'web', language: 'zh-CN', enter_from: 'page_refresh',
+      cookie_enabled: 'true', screen_width: '1440', screen_height: '900', browser_language: 'zh-CN', browser_platform: 'MacIntel',
+      browser_name: 'Safari', browser_version: '26.0', os_name: 'Mac OS', os_version: '10.15.7',
+      count: '15', offset: offset, partition: partition, partition_type: ptype, req_from: '2' };
+    const r = await req('GET', 'https://live.douyin.com/webcast/web/partition/detail/room/v2/?' + new URLSearchParams(P).toString());
+    const d = parse(r.t);
+    const arr = d && d.data && Array.isArray(d.data.data) ? d.data.data : null;
+    if (!arr) return JSON.stringify({ status: r.s === 200 ? 403 : r.s, items: [] });
+    const items = arr.filter(it => it && it.room && it.room.stream_url).map(it => {
+      const room = it.room, su = room.stream_url || {}, o = room.owner || {};
+      return { id: String(room.id_str || room.id), webRid: String(it.web_rid || o.web_rid || ''), title: room.title || '',
+        owner: o.nickname || '', avatar: first(o.avatar_thumb), cover: first(room.cover), ownerSec: o.sec_uid || null, ownerUID: o.id_str || (o.id ? String(o.id) : null), ownerFollow: (o.follow_info && o.follow_info.follow_status) || 0,
+        viewers: (room.stats && room.stats.user_count_str) || room.user_count_str || (room.user_count ? String(room.user_count) : ''),
+        hls: su.hls_pull_url_map || {}, flv: compatibleLiveFLV(su), portrait: su.stream_orientation !== 2, def: su.default_resolution || null };
+    }).filter(x => Object.keys(x.hls).length > 0 || Object.keys(x.flv).length > 0);
+    return JSON.stringify({ status: r.s, items });
+    """#
+
+
+    private static let liveJS = #"""
+    const P = { aid: '6383', app_name: 'douyin_web', live_id: '1', device_platform: 'web', language: 'zh-CN', enter_from: 'link_share',
+      cookie_enabled: 'true', screen_width: '1440', screen_height: '900', browser_language: 'zh-CN', browser_platform: 'MacIntel',
+      browser_name: 'Safari', browser_version: '26.0', os_name: 'Mac OS', os_version: '10.15.7', channel: 'channel_pc_web',
+      request_tag_from: 'web', need_map: '1', liveid: '1', is_draw: '1', inner_from_drawer: '0', custom_count: '20',
+      action: 'load_more', action_type: 'loadmore', enter_source: 'web_homepage_hot_web_live_card',
+      source_key: 'web_homepage_hot_web_live_card', is_ssr: 'true', maxtime: maxtime };
+    const r = await req('GET', 'https://live.douyin.com/webcast/feed/?' + new URLSearchParams(P).toString());
+    const d = parse(r.t);
+    if (!d || !Array.isArray(d.data)) return JSON.stringify({ status: r.s === 200 ? 403 : r.s, items: [] });
+    const items = d.data.filter(it => it && it.type === 1 && it.data && it.data.stream_url).map(it => {
+      const room = it.data, su = room.stream_url || {}, o = room.owner || {};
+      return { id: String(room.id_str || room.id), webRid: String(it.web_rid || o.web_rid || ''), title: room.title || '',
+        owner: o.nickname || '', avatar: first(o.avatar_thumb), cover: first(room.cover), ownerSec: o.sec_uid || null, ownerUID: o.id_str || (o.id ? String(o.id) : null), ownerFollow: (o.follow_info && o.follow_info.follow_status) || 0,
+        viewers: (room.stats && room.stats.user_count_str) || room.user_count_str || '',
+        hls: su.hls_pull_url_map || {}, flv: compatibleLiveFLV(su), portrait: su.stream_orientation !== 2, def: su.default_resolution || null };
+    }).filter(x => Object.keys(x.hls).length > 0 || Object.keys(x.flv).length > 0);
+    return JSON.stringify({ status: r.s, items });
+    """#
+
+    private static let diggJS = #"""
+    if (typeof sdkReady === 'function') await sdkReady(6000);
+
+    const u = '/aweme/v1/web/commit/item/digg/?' + q({});
+    const r = await req('POST', u, new URLSearchParams({ aweme_id: id, item_type: '0', type: type }).toString());
+    const d = parse(r.t) || {};
+    return JSON.stringify({ status: r.s, statusCode: d.status_code, msg: d.status_msg || (r.s === 200 ? '' : r.t.slice(0, 120)) });
+    """#
+
+    private static let dislikeJS = #"""
+    const r = await req('POST', '/aweme/v1/web/commit/dislike/item/?' + q({ aweme_id: id }),
+      new URLSearchParams({ aweme_id: id }).toString());
+    const d = parse(r.t) || {};
+    return JSON.stringify({ status: r.s, statusCode: d.status_code, msg: d.status_msg || (r.s === 200 ? '' : (r.t || '').slice(0, 120)) });
+    """#
+
+    private static let favJS = #"""
+    const P = Object.assign({}, base, { aweme_id: id, action: action });
+    const tries = ['/aweme/v1/web/commit/item/collect/', '/aweme/v1/web/aweme/collect/'];
+    let last = { status: -1 };
+    for (const u of tries) {
+      const r = await req('POST', u + '?' + new URLSearchParams(P).toString(), '');
+      const d = parse(r.t) || {};
+      if (r.s === 200 && (d.status_code === 0 || d.status_code === undefined)) return JSON.stringify({ status: 200, statusCode: 0 });
+      last = { status: r.s, statusCode: d.status_code, msg: (d.status_msg || r.t.slice(0, 120)) };
+    }
+    return JSON.stringify(last);
+    """#
+
+
+
+    private static let quietPageJS = #"""
+    (() => { try {
+      document.querySelectorAll('video,audio').forEach(v => { try { v.pause(); v.removeAttribute('src'); v.load(); } catch (e) {} });
+      if (document.body) {
+        document.body.replaceChildren();
+        new MutationObserver(ms => ms.forEach(m => m.addedNodes.forEach(n => { if (n.nodeType === 1 && n.tagName !== 'SCRIPT' && n.tagName !== 'IFRAME') n.remove(); })))
+          .observe(document.body, { childList: true });
+      }
+      document.querySelectorAll('style,link[rel=stylesheet]').forEach(e => e.remove());
+      return 'quiet';
+    } catch (e) { return 'err ' + e; } })()
+    """#
+
+    private static let loginJS = #"""
+    return (document.cookie || '').includes('sessionid') ? 'sessionid' : '0';
+    """#
+
+
+    static let requestJS = #"""
+
+    const compatibleLiveFLV = su => {
+      const raw = su.live_core_sdk_data && su.live_core_sdk_data.pull_data && su.live_core_sdk_data.pull_data.stream_data;
+      const sdk = typeof raw === 'string' ? parse(raw) : raw;
+      const streams = [];
+      for (const [name, group] of Object.entries((sdk && sdk.data) || {})) {
+        if (name === 'ao') continue;
+        for (const stream of Object.values(group || {})) {
+          if (!stream || !stream.flv || stream.enableEncryption) continue;
+          const params = typeof stream.sdk_params === 'string' ? parse(stream.sdk_params) : stream.sdk_params;
+          const codec = String((params && params.VCodec) || '').toLowerCase();
+          if ((codec === 'h264' || codec === 'avc') && Number(params.vbitrate) > 0) streams.push(stream.flv);
+        }
+      }
+      const urls = new Set(streams);
+      return Object.fromEntries(Object.entries(su.flv_pull_url || {}).filter(([_, u]) => urls.has(u)));
+    };
+    const req = (method, path, body, headers = {}) => new Promise(ok => {
+      const x = new XMLHttpRequest();
+      let done = false;
+      const fin = r => { if (!done) { done = true; ok(r) } };
+      x.timeout = 12000;
+      x.ontimeout = () => fin({ s: -2, t: '' });
+
+      setTimeout(() => { try { x.abort() } catch (e) {} fin({ s: -3, t: '' }) }, 14000);
+      x.open(method, path); x.withCredentials = true;
+      const extraHeaders = Object.entries(headers || {});
+      const hasHeader = name => extraHeaders.some(([key]) => key.toLowerCase() === name);
+      if (!hasHeader('accept')) x.setRequestHeader('Accept', 'application/json, text/plain, */*');
+      if (method === 'POST' && !hasHeader('content-type')) x.setRequestHeader('Content-Type', 'application/x-www-form-urlencoded; charset=UTF-8');
+      for (const [name, value] of extraHeaders) x.setRequestHeader(name, String(value));
+      x.onload = () => { let h = ''; try { h = '\n' + (x.getAllResponseHeaders() || ''); } catch (e) {} fin({ s: x.status, t: x.responseText, u: String(x.responseURL || ''), h }); }; x.onerror = () => fin({ s: -1, t: '' });
+      x.send(body || null);
+    });
+    const base = { device_platform: 'webapp', aid: '6383', channel: 'channel_pc_web', pc_client_type: '1', pc_libra_divert: 'Mac',
+      update_version_code: '170400', support_h265: '1', support_dash: '0', version_code: '170400', version_name: '17.4.0',
+      cookie_enabled: 'true', screen_width: '1440', screen_height: '900', browser_language: 'zh-CN', browser_platform: 'MacIntel',
+      browser_name: 'Safari', browser_version: '26.0', browser_online: 'true', engine_name: 'WebKit', engine_version: '605.1.15',
+      os_name: 'Mac OS', os_version: '10.15.7', cpu_core_num: '8', device_memory: '8', platform: 'PC', downlink: '10',
+      effective_type: '4g', round_trip_time: '50' };
+    const parse = t => { try { return JSON.parse(t) } catch (e) { return null } };
+
+
+    const sdkReady = async (ms) => {
+      const t0 = Date.now();
+      while (Date.now() - t0 < (ms || 6000)) {
+        let hooked = false;
+        try { hooked = !/native code/.test(XMLHttpRequest.prototype.send.toString()) && !/native code/.test(window.fetch.toString()) } catch (e) {}
+        if (typeof window.byted_acrawler !== 'undefined' && hooked) return true;
+        await new Promise(r => setTimeout(r, 150));
+      }
+      return false;
+    };
+    const first = o => (o && o.url_list && o.url_list[0]) || null;
+    const q = s => new URLSearchParams(Object.assign({}, base, s)).toString();
+
+    const qPost = s => { const o = Object.assign({}, base, s); delete o.os_name; return new URLSearchParams(o).toString(); };
+
+    const pickPlay = l => (l || []).find(u => !u.includes('/aweme/v1/play/')) || (l && l[0]) || null;
+    const pickRedirect = l => (l || []).find(u => u.includes('/aweme/v1/play/')) || null;
+
+    const resOf = r => {
+      const pa = r.play_addr || {}, w = pa.width || 0, h = pa.height || 0;
+      if (w && h) return Math.min(w, h);
+
+      const m = /(?:^|_)(\d{3,4})_/.exec(r.gear_name || ''); return m ? +m[1] : 0;
+    };
+
+
+
+    const decodable = r => !/_2$/.test(r.gear_name || '');
+    const withAudio = r => (!r.format || r.format === 'mp4') && decodable(r);
+    const bestRate = v => {
+      const rs = (v.bit_rate || []).filter(r => r && withAudio(r) && r.play_addr && r.play_addr.url_list && r.play_addr.url_list.length)
+        .filter(r => !/adapt_lowest|lower/i.test(r.gear_name || ''));
+      rs.sort((a, b) => ((b.bit_rate || 0) * (b.is_h265 ? 1.4 : 1)) - ((a.bit_rate || 0) * (a.is_h265 ? 1.4 : 1)));
+      return rs[0] || null;
+    };
+    const fastRate = v => {
+      const rs = (v.bit_rate || []).filter(r => r && withAudio(r) && r.play_addr && r.play_addr.url_list && r.play_addr.url_list.length && resOf(r) >= 540);
+      rs.sort((a, b) => (a.bit_rate || 0) - (b.bit_rate || 0));
+      return rs[0] || null;
+    };
+
+    const saverRate = v => {
+      const rs = (v.bit_rate || []).filter(r => r && withAudio(r) && r.play_addr && r.play_addr.url_list && r.play_addr.url_list.length
+        && resOf(r) >= 540 && !/adapt_lowest|lower/i.test(r.gear_name || ''));
+      rs.sort((a, b) => (a.bit_rate || 0) - (b.bit_rate || 0));
+      return rs[0] || null;
+    };
+
+    const mapA = a => {
+      const v = a.video || {}, urls = (v.play_addr && v.play_addr.url_list) || [];
+      const st = a.statistics || {};
+      const allURLs = [...urls, ...((v.bit_rate || []).filter(withAudio).flatMap(r => (r.play_addr && r.play_addr.url_list) || []))];
+      const def = pickPlay(urls), br = bestRate(v), best = br ? pickPlay(br.play_addr.url_list) : null;
+
+      const anyRedirect = pickRedirect(br ? br.play_addr.url_list : urls) || pickRedirect(allURLs);
+      const fr = fastRate(v), fast = fr ? pickPlay(fr.play_addr.url_list) : null;
+      const pd = v.play_addr || {};
+      return {
+        id: String(a.aweme_id), desc: a.desc || '',
+        hashtagNames: [...new Set([...(a.text_extra || []).map(t => t.hashtag_name), ...(a.cha_list || []).map(t => t.cha_name)].filter(t => typeof t === 'string' && t.trim()))], width: v.width || 0, height: v.height || 0, duration: (v.duration || 0) / 1000,
+
+
+
+        play: anyRedirect || best || def,
+        playAlt: best || def,
+        playFast: fast && fast !== (best || def) ? fast : null,
+        playSaver: (() => { const r = saverRate(v); return r ? (pickRedirect(r.play_addr.url_list) || pickPlay(r.play_addr.url_list)) : null; })(),
+        q: (br ? (br.gear_name || '?') + ' ' + resOf(br) + 'p h265=' + (br.is_h265 ? 1 : 0) + ' ' + Math.round((br.bit_rate || 0) / 1000) + 'k' : 'nolist')
+          + ' | def ' + (pd.width || 0) + 'x' + (pd.height || 0) + ' | gears ' + (v.bit_rate || []).map(r => (r.gear_name || '?') + ':' + Math.round((r.bit_rate || 0) / 1000) + 'k' + (r.is_h265 ? 'h' : '')).join(','),
+
+        cover: (a.__ddSelfList ? (first(v.cover) || first(v.origin_cover)) : (first(v.origin_cover) || first(v.cover)))
+          || (a.images && a.images[0] && first(a.images[0])) || null,
+        images: (a.images || []).map(i => first(i)).filter(Boolean),
+        author: { name: (a.author && a.author.nickname) || '', avatar: a.author && first(a.author.avatar_thumb), secUid: a.author && a.author.sec_uid, uid: a.author && a.author.uid ? String(a.author.uid) : null, follow: a.author ? (a.author.follow_status || 0) : 0 },
+        awemeType: a.aweme_type || 0,
+        publishedAt: typeof a.create_time === 'number' && Number.isFinite(a.create_time) && a.create_time > 0 ? a.create_time : null,
+        publicationCityCode: typeof a.city === 'string' ? a.city : Number.isSafeInteger(a.city) ? String(a.city) : null,
+        publicationCountry: a.region == null ? null : typeof a.region === 'string' ? a.region : '?',
+        aiDeclaration: a.risk_infos && typeof a.risk_infos.content === 'string' && /(?:\bAI\b|人工智能)/i.test(a.risk_infos.content) ? (a.risk_infos.content.trim() || null) : null,
+        stats: { digg: st.digg_count || 0, comment: st.comment_count || 0, collect: st.collect_count || 0, share: st.share_count || 0, play: st.play_count == null ? null : Number(st.play_count) },
+        music: (a.music && a.music.title) || '',
+        musicURL: (a.music && a.music.play_url && (((a.music.play_url.url_list || [])[0]) || a.music.play_url.uri)) || null,
+        musicID: (a.music && (a.music.id_str || (a.music.id != null ? String(a.music.id) : ''))) || null,
+        mixID: (a.mix_info && a.mix_info.mix_id) ? String(a.mix_info.mix_id) : null,
+        mixName: (a.mix_info && a.mix_info.mix_name) || null,
+        userDigged: a.user_digged ? 1 : 0,
+        isCollect: (a.is_collect || a.is_collected || (a.collect_stat === 1)) ? 1 : 0,
+        product: mapProduct(a)
+      };
+    };
+
+
+    function mapProduct(a) {
+      try {
+        const ai = a && a.anchor_info;
+        if (!ai || typeof ai.extra !== 'string') return null;
+        const list = JSON.parse(ai.extra);
+        const p = (Array.isArray(list) ? list : [list]).find(x => x && x.product_id && /^https:\/\/[a-z0-9.-]*(douyin|jinritemai)\.com\
+        if (!p) return null;
+        const img = p.elastic_images && p.elastic_images[0] && ((p.elastic_images[0].url_list || [])[0] || p.elastic_images[0].uri);
+        return { id: String(p.product_id), promotionId: p.promotion_id ? String(p.promotion_id) : null, title: p.title || p.elastic_title || '商品',
+          image: img || null, sales: typeof p.sales === 'number' ? p.sales : null,
+          detailURL: p.product_detail_schema || p.jump_schema };
+      } catch (e) { return null; }
+    }
+    """#
+
+
+
+    private static let tabFeedJS = #"""
+    const P = Object.assign({}, base, { count: '10', refresh_index: refresh, video_type_select: '1',
+      aweme_pc_rec_raw_data: JSON.stringify({ is_client: false, ff_danmaku_status: 0, danmaku_switch_status: 0 }),
+      globalwid: '', pull_type: pull, min_window: '0', free_right: '0', ug_source: '', creative_id: '' });
+    const r = await req('GET', '/aweme/v1/web/tab/feed/?' + new URLSearchParams(P).toString());
+    const d = parse(r.t);
+    if (!d) return JSON.stringify({ status: r.s, items: [], hasMore: false, msg: (r.t || '').replace(/[^\u4e00-\u9fa5A-Za-z0-9 ]/g, '').slice(-20),
+      diag: 'tab s=' + r.s + ' signed=' + /a_bogus=/.test(r.u || '') + ' len=' + (r.t || '').length });
+    const raw = d.aweme_list || [];
+
+    const mapLiveCard = a => {
+      const rd = a.cell_room && (typeof a.cell_room.rawdata === 'string' ? parse(a.cell_room.rawdata) : a.cell_room.rawdata);
+      if (!rd || rd.status !== 2 || !rd.stream_url) return null;
+      const su = rd.stream_url, o = rd.owner || {};
+      const hls = Object.assign({}, su.hls_pull_url_map || {});
+      if (!Object.keys(hls).length && su.hls_pull_url) hls[su.default_resolution || 'HD1'] = su.hls_pull_url;
+      const flv = compatibleLiveFLV(su);
+      if (!Object.keys(hls).length && !Object.keys(flv).length) return null;
+      const portrait = su.stream_orientation !== 2;
+      const cover = first(rd.cover) || first(o.avatar_large) || null;
+      const viewers = (rd.stats && rd.stats.user_count_str) || rd.user_count_str || (rd.user_count ? String(rd.user_count) : '');
+
+      const generic = !rd.title || /正在直播$/.test(rd.title);
+      const liveTitle = (generic && a.desc) ? a.desc : (rd.title || a.desc || ((o.nickname || '') + ' 正在直播'));
+      return { id: 'live_' + String(rd.id_str || rd.id), desc: liveTitle, width: portrait ? 1080 : 1920, height: portrait ? 1920 : 1080, duration: 0,
+        play: null, cover, images: [],
+        author: { name: o.nickname || '', avatar: first(o.avatar_thumb), secUid: o.sec_uid || null, uid: o.id_str || (o.id ? String(o.id) : null), follow: (o.follow_info && o.follow_info.follow_status) || 0 },
+        stats: { digg: 0, comment: 0, collect: 0, share: 0 }, music: '', userDigged: 0, isCollect: 0, awemeType: 101,
+        live: { roomID: String(rd.id_str || rd.id), webRid: String(o.web_rid || rd.web_rid || (a.cell_room && a.cell_room.web_rid) || ''), title: liveTitle,
+          owner: o.nickname || '', avatar: first(o.avatar_thumb), cover, viewers, hls, flv, portrait, def: su.default_resolution || null, ownerSec: o.sec_uid || null, ownerUID: o.id_str || (o.id ? String(o.id) : null), ownerFollow: (o.follow_info && o.follow_info.follow_status) || 0 } };
+    };
+
+    const items = raw.map(a => !a ? null : (a.cell_room ? mapLiveCard(a) : (a.video ? Object.assign(mapA(a), (a.is_ads || a.raw_ad_data) ? { isAd: true } : {}) : null))).filter(Boolean);
+    const tall = raw.filter(a => a && a.video && a.video.height > a.video.width * 1.05).length;
+    const fol = raw.filter(a => a && a.author && a.author.follow_status).length;
+
+
+    const mix = { ad: 0, live: 0, noVideo: 0, other: 0, shop: 0, liveAuthor: 0, softAd: 0, keys: {} };
+    const hasAny = (o, ks) => ks.some(k => o && o[k] != null && o[k] !== 0 && o[k] !== '' && !(Array.isArray(o[k]) && !o[k].length));
+    for (const a of raw) {
+      if (!a) continue;
+      const isAd = !!(a.is_ads || a.raw_ad_data || a.ad_info);
+      const isLive = !!(a.cell_room || a.room_id || (a.aweme_type === 101) || a.live_reason || a.web_rawdata && /room/.test(a.web_rawdata));
+      const kept = a.video && !a.is_ads && !a.raw_ad_data;
+      if (!kept) {
+        if (isAd) mix.ad++; else if (isLive) mix.live++; else if (!a.video) mix.noVideo++; else mix.other++;
+        if (!a.video) for (const k of Object.keys(a)) if (/room|live|ad|ecom|shop|product|cell/i.test(k)) mix.keys['drop.' + k] = 1;
+        if (isLive && !mix.liveSample) mix.liveSample = JSON.stringify({ t: a.aweme_type, id: a.aweme_id, cell_room: a.cell_room, live_sort_info: a.live_sort_info }).slice(0, 4000);
+        continue;
+      }
+      if (hasAny(a, ['anchor_info', 'product_info', 'products_info', 'commerce_info', 'shop_info', 'promotions', 'simple_promotions', 'ecom_info', 'commodity_info'])
+          || (a.commerce_info && (a.commerce_info.head_image_num || a.commerce_info.ad_source || a.commerce_info.ad_auction_type))) mix.shop++;
+      if (a.author && (a.author.room_id || a.author.live_status === 1 || a.author.room_data)) mix.liveAuthor++;
+      if (a.anchor_info && !mapProduct(a) && (mix.anchorSamples || 0) < 2) { mix.anchorSamples = (mix.anchorSamples || 0) + 1; mix.anchorSample = (mix.anchorSample || '') + ' ## ' + JSON.stringify({ type: a.anchor_info.type, title: a.anchor_info.title, extra: String(a.anchor_info.extra || '').slice(0, 700), sp: a.simple_promotions ? String(a.simple_promotions).slice(0, 500) : null }); }
+      if (a.simple_promotions && (mix.spSamples || 0) < 1) { mix.spSamples = 1; mix.anchorSample = (mix.anchorSample || '') + ' ## SP ' + String(typeof a.simple_promotions === 'string' ? a.simple_promotions : JSON.stringify(a.simple_promotions)).slice(0, 1500); }
+      if (a.is_ads === false && (a.ad_aweme_source || (a.commerce_config_data && a.commerce_config_data.length))) mix.softAd++;
+      for (const k of Object.keys(a)) if (/anchor|product|promotion|commerce|ecom|shop|goods|commodity|cart|room/i.test(k)) mix.keys[k] = (mix.keys[k] || 0) + 1;
+    }
+    const mixLine = 'ad=' + mix.ad + ' live=' + mix.live + ' noVideo=' + mix.noVideo + ' other=' + mix.other +
+      ' | kept shop=' + mix.shop + ' liveAuthor=' + mix.liveAuthor + ' softAd=' + mix.softAd +
+      ' | keys=' + Object.keys(mix.keys).sort().join(',') + (mix.liveSample ? ' | LIVESAMPLE ' + mix.liveSample : '') + (mix.anchorSample ? ' | ANCHOR' + mix.anchorSample : '');
+    return JSON.stringify({ status: r.s, items, hasMore: !!d.has_more, msg: d.status_msg || null, mix: mixLine,
+      diag: 'tab s=' + r.s + ' code=' + d.status_code + ' signed=' + /a_bogus=/.test(r.u || '') + ' raw=' + raw.length + ' kept=' + items.length + ' tall=' + tall + ' follow=' + fol });
+    """#
+
+    private static let watchJS = #"""
+    const s = await req('POST', '/aweme/v2/web/aweme/stats/?' + q({}),
+      new URLSearchParams({ aweme_type: type, item_id: id, source: '0', play_delta: '1' }).toString());
+    const ds = parse(s.t) || {};
+    let h = { s: 0 }, dh = {};
+    if (author) {
+      h = await req('POST', '/aweme/v1/web/history/write/?' + q({}),
+        new URLSearchParams({ aweme_id: id, author_id: author, pre_item_seen: seen, pre_item_id: pre }).toString());
+      dh = parse(h.t) || {};
+    }
+    return JSON.stringify({ stats: [s.s, ds.status_code], history: [h.s, dh.status_code] });
+    """#
+
+    private static let commentJS = #"""
+    const P = Object.assign({}, base, { aweme_id: id, cursor: cursor, count: '20', item_type: '0', whale_cut_token: '', cut_version: '1', rcFT: '' });
+    if (ins) P.insert_ids = ins;
+    const r = await req('GET', '/aweme/v1/web/comment/list/?' + new URLSearchParams(P).toString());
+    const d = parse(r.t);
+    if (!d) return JSON.stringify({ status: r.s, items: [], cursor: 0, hasMore: false, total: 0, msg: 'blocked' });
+    const ddImg = o => { const u = o && o.url_list && o.url_list[0]; return u ? { u, w: o.width || 0, h: o.height || 0 } : null; };
+    const ddImages = c => (c.image_list || []).map(x => {
+      const m = ddImg(x.medium_url) || ddImg(x.thumb_url) || ddImg(x.crop_url) || ddImg(x.origin_url);
+      const o = ddImg(x.origin_url) || m;
+      return m ? { thumb: m.u, full: o.u, w: o.w || m.w, h: o.h || m.h } : null;
+    }).filter(Boolean);
+    const ddSticker = c => {
+      const s = c.sticker; if (!s) return null;
+      const st = ddImg(s.static_url) || ddImg(s.animate_url); if (!st) return null;
+      const an = ddImg(s.animate_url) || st;
+      return { thumb: st.u, full: an.u, w: s.width || st.w, h: s.height || st.h };
+    };
+    const ddStableID = v => typeof v === 'string' ? (v && v !== '0' ? v : null) : Number.isSafeInteger(v) && v > 0 ? String(v) : null;
+    const ddCommentID = c => [c.cid, c.user && c.user.uid, c.reply_id, c.reply_to_reply_id].some(v => typeof v === 'number' && !Number.isSafeInteger(v)) ? '' : ddStableID(c.cid) || '';
+    const one = c => ({
+      id: ddCommentID(c), text: c.text || '', name: (c.user && c.user.nickname) || '', sec: (c.user && c.user.sec_uid) || null, avatar: c.user && first(c.user.avatar_thumb),
+      digg: c.digg_count || 0, time: c.create_time || 0, replies: c.reply_comment_total || 0, ip: c.ip_label || null, userDigged: c.user_digged ? 1 : 0,
+      images: ddImages(c), sticker: ddSticker(c),
+      parent: ddStableID(c.reply_id),
+      uid: ddStableID(c.user && c.user.uid),
+      replyTo: ddStableID(c.reply_to_reply_id)
+    });
+
+    const items = (d.comments || []).map(c => Object.assign(one(c), (ins && c.reply_comment && c.reply_comment.length) ? { pinned: c.reply_comment.map(r => Object.assign(one(r), { replies: 0 })) } : {}));
+    return JSON.stringify({ status: r.s, items, cursor: d.cursor || 0, hasMore: !!d.has_more, total: d.total || 0, msg: null });
+    """#
+}
+
+
+private struct DouyinBridgeHost: UIViewRepresentable {
+    let bridge: DouyinBridge
+    func makeUIView(context: Context) -> UIView {
+        let v = UIView(frame: CGRect(x: 0, y: 0, width: 1, height: 1))
+        v.isUserInteractionEnabled = false
+        v.accessibilityElementsHidden = true
+        v.alpha = 0.01
+        v.clipsToBounds = true
+        bridge.web.frame = CGRect(x: 0, y: 0, width: 1200, height: 800)
+        v.addSubview(bridge.web)
+        return v
+    }
+    func updateUIView(_ uiView: UIView, context: Context) {}
+}
+
+
+
+
+
+@MainActor
+final class DYPreloader {
+
+
+    static let maxPlayers = 3
+    static var ahead: Int {
+        min(maxPlayers, DYNetPolicy.current.preload)
+    }
+
+
+
+
+    static let prerollAhead = 1
+    private var players: [String: AVPlayer] = [:]
+    private var handedOut: Set<String> = []
+    private var obs: [String: NSKeyValueObservation] = [:]
+
+    private var window: [String: DYAweme] = [:]
+    private var last: (items: [DYAweme], index: Int, localOnly: Bool)?
+    #if DEBUG
+    var disabled = ProcessInfo.processInfo.environment["WUWEI_DEBUG_DOUYIN_NOPRELOAD"] == "1"
+    #else
+    let disabled = false
+    #endif
+
+    func update(_ items: [DYAweme], current index: Int, localOnly: Bool = false) {
+        guard !disabled, items.indices.contains(index) else { return }
+        let th = ProcessInfo.processInfo.thermalState
+        let ahead = th == .critical ? 1 : (th == .serious ? min(2, Self.ahead) : Self.ahead)
+        let lo = index + 1, hi = min(items.count - 1, index + ahead)
+        let window = lo <= hi ? Array(items[lo...hi]) : []
+        let ids = Set(window.map(\.id))
+        self.window = Dictionary(window.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+        last = (items, index, localOnly)
+
+        for (id, p) in players where !ids.contains(id) { release(id, p) }
+        let near = Set(items[max(0, index - 1)...min(items.count - 1, index + 1)].map(\.id))
+        handedOut = handedOut.filter { near.contains($0) || ids.contains($0) }
+        for a in window where players[a.id] == nil && !handedOut.contains(a.id) {
+            guard a.images.isEmpty, let s = a.play, let url = URL(string: s) else {
+                if let c = a.images.first.flatMap(URL.init(string:)) { Task { _ = await ImageCache.shared.load(c) } }
+
+                DYReadiness.mark(a.id)
+                continue
+            }
+            let local = DYVideoCache.localURL(a.id)
+            if localOnly, local == nil {
+                DYReadiness.mark(a.id)
+                continue
+            }
+
+            let asset = local.map { AVURLAsset(url: $0) } ?? DYStream.asset(for: a, remote: url)
+            let item = AVPlayerItem(asset: asset)
+
+
+            item.preferredForwardBufferDuration = index + 1 < items.count && a.id == items[index + 1].id ? 0 : 15
+            let p = AVPlayer(playerItem: item)
+            p.isMuted = true
+            p.automaticallyWaitsToMinimizeStalling = true
+            players[a.id] = p
+            DDAudioPreloadPool.shared.prewarm(id: a.id, asset: asset, item: item)
+
+
+            let nearIndex = window.firstIndex(where: { $0.id == a.id }) ?? 0
+            obs[a.id] = item.observe(\.status, options: [.new]) { [weak self, weak p] it, _ in
+                if it.status == .failed {
+
+                    let e = it.error as NSError?
+                    let src = (it.asset as? AVURLAsset)?.url
+                    DYLiveModel.log("DDPRELOADFAIL \(a.id.suffix(6)) local=\(src?.isFileURL ?? false) err=\(e?.domain ?? "-")/\(e?.code ?? 0) under=\((e?.userInfo[NSUnderlyingErrorKey] as? NSError).map { "\($0.domain)/\($0.code)" } ?? "-")")
+                    if localOnly {
+                        DYReadiness.mark(a.id)
+                    } else {
+                        DispatchQueue.main.async { [weak self, weak p] in
+                            guard let self, let p, self.players[a.id] === p else { return }
+                            self.retry(a, remote: url, wasLocal: src?.isFileURL ?? false)
+                        }
+                    }
+                    return
+                }
+                guard it.status == .readyToPlay else { return }
+                DYReadiness.mark(a.id)
+
+                if nearIndex < Self.prerollAhead {
+                    DispatchQueue.main.async { p?.preroll(atRate: 1) { _ in } }
+                }
+            }
+            if let c = a.cover.flatMap(URL.init(string:)) { Task { _ = await ImageCache.shared.load(c) } }
+        }
+    }
+
+
+    func take(_ id: String) -> AVPlayer? {
+        guard let p = players[id] else { return nil }
+
+        if p.currentItem?.status == .failed { return nil }
+        players.removeValue(forKey: id)
+        obs.removeValue(forKey: id)?.invalidate()
+        handedOut.insert(id)
+        return p
+    }
+
+
+
+
+
+    func giveBack(_ id: String, _ p: AVPlayer) -> Bool {
+        let wasOut = handedOut.remove(id) != nil
+        guard !disabled, window[id] != nil, players[id] == nil,
+              let item = p.currentItem, item.status != .failed,
+              last?.localOnly != true || (item.asset as? AVURLAsset)?.url.isFileURL == true else {
+
+            if wasOut, window[id] != nil, players[id] == nil {
+                DispatchQueue.main.async { [weak self] in
+                    guard let self, let last = self.last, self.window[id] != nil else { return }
+                    self.update(last.items, current: last.index, localOnly: last.localOnly)
+                }
+            }
+            return false
+        }
+        p.pause()
+        p.isMuted = true
+        players[id] = p
+        if item.status == .readyToPlay {
+            DYReadiness.mark(id)
+        } else {
+            obs[id] = item.observe(\.status, options: [.new]) { [weak self, weak p] it, _ in
+                if it.status == .readyToPlay { DYReadiness.mark(id) }
+                else if it.status == .failed {
+                    DispatchQueue.main.async { [weak self, weak p] in
+                        guard let self, let p, self.players[id] === p else { return }
+                        self.retryReturned(id, player: p)
+                    }
+                }
+            }
+        }
+        return true
+    }
+
+    private func retryReturned(_ id: String, player: AVPlayer) {
+        if last?.localOnly == true {
+            DYReadiness.mark(id)
+            return
+        }
+        guard let a = window[id], let s = a.play, let url = URL(string: s) else { return }
+        retry(a, remote: url, wasLocal: (player.currentItem?.asset as? AVURLAsset)?.url.isFileURL ?? false)
+    }
+
+    func clear() {
+        for (id, p) in players { release(id, p) }
+        DDAudioPreloadPool.shared.clear()
+        handedOut.removeAll()
+        window = [:]
+        last = nil
+    }
+
+
+    private var retried: Set<String> = []
+    private func retry(_ a: DYAweme, remote: URL, wasLocal: Bool) {
+        guard let old = players[a.id], !retried.contains(a.id) else { return }
+        retried.insert(a.id)
+        release(a.id, old)
+
+        let item = AVPlayerItem(asset: DYMedia.asset(remote))
+        item.preferredForwardBufferDuration = 15
+        let p = AVPlayer(playerItem: item)
+        p.isMuted = true
+        p.automaticallyWaitsToMinimizeStalling = true
+        players[a.id] = p
+        obs[a.id] = item.observe(\.status, options: [.new]) { [weak p] it, _ in
+            if it.status == .failed {
+                DYLiveModel.log("DDPRELOADFAIL2 \(a.id.suffix(6)) err=\((it.error as NSError?).map { "\($0.domain)/\($0.code)" } ?? "-")")
+
+                DYReadiness.mark(a.id)
+                return
+            }
+            guard it.status == .readyToPlay else { return }
+            DYReadiness.mark(a.id)
+            DispatchQueue.main.async { p?.preroll(atRate: 1) { _ in } }
+        }
+        DYLiveModel.log("DDPRELOADRETRY \(a.id.suffix(6)) wasLocal=\(wasLocal) → 在线")
+    }
+
+    private func release(_ id: String, _ p: AVPlayer) {
+
+        if !handedOut.contains(id) { DYReadiness.clear(id) }
+        obs.removeValue(forKey: id)?.invalidate()
+        DDAudioPreloadPool.shared.discard(id: id)
+        p.pause()
+        p.replaceCurrentItem(with: nil)
+        players[id] = nil
+    }
+}
+
+
+
+@MainActor
+final class DYFeedModel: ObservableObject {
+    @Published var items: [DYAweme] = []
+    @Published var error: String?
+    @Published var loading = false
+    @Published var offlinePlayback = false
+    @Published var savedOfflineIDs: [String] = []
+    @Published var automaticOfflineIDs: [String] = []
+    var failedRecommendationIDs: Set<String> = []
+    var finishedOfflineID: String?
+    var onlineContinuationID: String?
+    var onlineRecoveryTask: Task<Void, Never>?
+    var recoveringOnlineEpoch: Int?
+    var offlineEpoch = 0
+    var pathIsOffline = false
+    @Published var liked: Set<String> = []
+    @Published var collected: Set<String> = []
+    @Published var toast: String?
+
+    @Published var isLoggedIn = false
+    private var hasMore = true
+    private let defaults: UserDefaults
+
+
+    var handoffCurrentID: String?
+    var handoffPositions: [String: Double] = [:]
+
+    init(defaults: UserDefaults = .standard) { self.defaults = defaults }
+
+    func allowedRecommendations(_ candidates: [DYAweme]) -> [DYAweme] {
+        let filter = DYHashtagFilter(rawValue: defaults.string(forKey: DYHashtagFilter.storageKey) ?? "")
+        return withoutDisabledLive(candidates.filter { !filter.blocks(description: $0.desc, knownNames: $0.hashtagNames ?? []) })
+    }
+
+
+    nonisolated(unsafe) static var isSeen: (String) -> Bool = { _ in false }
+
+    func unseen(_ fresh: [DYAweme]) -> [DYAweme] {
+        let kept = fresh.filter { !Self.isSeen($0.id) }
+        if kept.count < fresh.count { DYLiveModel.log("DDSEEN skip=\(fresh.count - kept.count)/\(fresh.count)") }
+        return kept
+    }
+
+
+    func withoutDisabledLive(_ items: [DYAweme]) -> [DYAweme] {
+
+        let live = defaults.object(forKey: "douyin_feed_live_v1") as? Bool ?? true
+        let ads = defaults.object(forKey: "douyin_feed_ads_v1") as? Bool ?? true
+        return items.filter { (live || $0.live == nil) && (ads || $0.isAd != true) }
+    }
+
+
+    @discardableResult
+    func applyHashtagFilter(currentID: String?) -> String? {
+        let previous = items
+        let index = currentID.flatMap { id in previous.firstIndex { $0.id == id } } ?? 0
+        items = allowedRecommendations(items)
+        pool = allowedRecommendations(pool)
+        if let currentID, items.contains(where: { $0.id == currentID }) { return currentID }
+        let survivingIDs = Set(items.map(\.id))
+        let next = previous.dropFirst(index).first { survivingIDs.contains($0.id) }?.id
+        if items.isEmpty { fill(6, relaxed: true); return items.first?.id }
+        return currentID == nil ? items.first?.id : (next ?? items.last?.id)
+    }
+
+
+
+
+    var landscapeWhenWide = false
+    var portraitMix = false
+
+    @AppStorage(DYVideoFit.preferenceKey) var autoFit = true
+
+    var screenWide = false
+
+    var pool: [DYAweme] = []
+    static let poolCap = 80
+
+    static func isPortrait(_ a: DYAweme) -> Bool { !a.images.isEmpty || a.isTallFrame }
+
+
+    static let portraitTarget = 0.7
+
+    private var mixCredit = 1 - DYFeedModel.portraitTarget
+
+
+    var landscapeOnlyActive: Bool { screenWide && landscapeWhenWide }
+
+    var targetRatio: Double? { landscapeOnlyActive ? 0 : (portraitMix ? Self.portraitTarget : nil) }
+
+
+
+
+    @discardableResult
+    func fill(_ maxN: Int, relaxed: Bool = false) -> Int {
+        pool = allowedRecommendations(pool)
+        guard let r = targetRatio else {
+
+            let n = min(maxN, pool.count)
+            items.append(contentsOf: pool.prefix(n))
+            pool.removeFirst(n)
+            return n
+        }
+        var n = 0
+        while n < maxN, !pool.isEmpty {
+            let idx: Int?
+            if r <= 0 {
+                idx = pool.firstIndex { !Self.isPortrait($0) }
+            } else if relaxed {
+                idx = 0
+            } else {
+                let wantPortrait = mixCredit + r >= 1 - 1e-9
+                idx = pool.firstIndex { Self.isPortrait($0) == wantPortrait }
+            }
+            guard let i = idx else { break }
+            let a = pool.remove(at: i)
+            items.append(a)
+            if r > 0 { mixCredit = (mixCredit + r - (Self.isPortrait(a) ? 1 : 0)).clamped(-1, 1) }
+            n += 1
+        }
+        return n
+    }
+
+
+
+
+    func remix(after index: Int?, keepAll: Bool = false) {
+        let keep = (index ?? -1) + 1
+        guard keep <= items.count else { return }
+        let upcoming = Array(items[keep...])
+        items.removeSubrange(keep...)
+        pool = upcoming + pool
+        mixCredit = 1 - Self.portraitTarget
+        let placed = fill(max(upcoming.count, 6))
+        if keepAll, placed < upcoming.count { fill(upcoming.count - placed, relaxed: true) }
+        trimPool()
+    }
+
+
+    func seedPool(_ cached: [DYAweme]) {
+        let have = Set(items.map(\.id)).union(pool.map(\.id))
+        pool = allowedRecommendations(cached).filter { !have.contains($0.id) } + pool
+    }
+
+    private func trimPool() {
+
+        while pool.count > Self.poolCap {
+            let dropPortrait = landscapeOnlyActive
+            if let i = pool.firstIndex(where: { Self.isPortrait($0) == dropPortrait }) { pool.remove(at: i) }
+            else { pool.removeFirst() }
+        }
+    }
+
+    func loadMore(_ bridge: DouyinBridge) async {
+        guard !offlinePlayback else { return }
+        #if DEBUG
+        if ProcessInfo.processInfo.environment["RETIK_HASHTAG_FIXTURE"] == "1" {
+            if ProcessInfo.processInfo.environment["RETIK_TEST_RECONNECT_AFTER"] != nil {
+                let seen = Set(items.map(\.id))
+                items += allowedRecommendations(Self.hashtagFixtures).filter { !seen.contains($0.id) }
+            }
+            error = items.isEmpty ? "暂时没有符合屏蔽关键词条件的推荐" : nil
+            return
+        }
+        #endif
+        guard !loading, hasMore || items.isEmpty || !pool.isEmpty else { return }
+        loading = true
+        defer { loading = false }
+        let epoch = offlineEpoch
+        let want = 6
+        var added = fill(want)
+        do {
+            var pages = 0
+            while added < want && pages < 8 && (hasMore || items.isEmpty) {
+                let r = try await bridge.fetchFeed()
+                guard !Task.isCancelled, !offlinePlayback, epoch == offlineEpoch else { return }
+                pages += 1
+                let seen = Set(items.map(\.id)).union(pool.map(\.id))
+                let fresh = unseen(allowedRecommendations(r.items)).filter { a in !seen.contains(a.id) && (a.play != nil || !a.images.isEmpty || a.live != nil) }
+
+                for a in fresh {
+                    if a.userDigged == 1 { liked.insert(a.id) }
+                    if a.isCollect == 1 { collected.insert(a.id) }
+                }
+                pool.append(contentsOf: fresh)
+                hasMore = r.hasMore || !r.items.isEmpty
+                added += fill(want - added)
+            }
+
+            if added == 0, !landscapeOnlyActive { added += fill(want, relaxed: true) }
+            trimPool()
+            DYLiveModel.log("DDMIX added=\(added) pool=\(pool.count) ratio=\(targetRatio.map { String(format: "%.2f", $0) } ?? "off") landscapeOnly=\(landscapeOnlyActive) wide=\(screenWide) recent=\(items.suffix(20).filter(Self.isPortrait).count)/\(min(20, items.count))")
+            error = (items.isEmpty && added == 0) ? (DYHashtagFilter(rawValue: defaults.string(forKey: DYHashtagFilter.storageKey) ?? "").tags.isEmpty
+                ? "暂时没刷到推荐，登录后或稍后再试" : "暂时没有符合屏蔽关键词条件的推荐，可调整屏蔽关键词或稍后重试") : nil
+        } catch {
+            if !offlinePlayback, epoch == offlineEpoch, items.isEmpty { self.error = error.localizedDescription }
+        }
+    }
+
+    func reset() { items = []; hasMore = true; error = nil; pool = []; mixCredit = 1 - Self.portraitTarget }
+}
+
+private struct DYFeedHostFrameKey: PreferenceKey {
+    static var defaultValue: CGRect { .zero }
+    static func reduce(value: inout CGRect, nextValue: () -> CGRect) {
+        let next = nextValue()
+        if next.width > value.width { value = next }
+    }
+}
+
+extension EnvironmentValues {
+    @Entry var duoSystemBars = false
+    @Entry var dyOfflineVideoPlayback: DYOfflinePlaybackContext? = nil
+
+    @Entry var ddCoverLevel = 0
+    @Entry var duoInlineVideoNavigation = false
+    @Entry var duoContentInsets = EdgeInsets()
+    @Entry var duoVisibleVideo: Binding<DYAweme?> = .constant(nil)
+    @Entry var duoCleanScreen = false
+}
+
+
+struct DYUpstreamFeedScreen: DYRecommendFeedHost {
+    init(bridge: DouyinBridge, feed: DYFeedModel) {
+        self.bridge = bridge
+        self.feed = feed
+
+
+        let handoff = feed.handoff()
+        _resume = State(initialValue: handoff?.positions ?? [:])
+        _handoffID = State(initialValue: handoff?.currentID)
+        _currentID = State(initialValue: handoff?.currentID)
+        _scrollID = State(initialValue: handoff?.currentID)
+    }
+    @State private var handoffID: String?
+
+    @State private var followCommentItem: DYAweme?
+
+    @Environment(\.dyStacksLandscapeComments) private var stacksLandscapeComments
+    @Environment(\.dyDuoLandscapeWindow) private var duoLandscapeWindow
+    @Environment(\.dyHingeClosed) private var hingeClosed
+    @State private var residentComments = false
+    @State private var bookFoldComments = false
+    @Environment(\.appTheme) private var theme
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.dismiss) private var dismiss
+
+    @ObservedObject var bridge: DouyinBridge
+    @ObservedObject var feed: DYFeedModel
+    @AppStorage(DYHashtagFilter.storageKey) private var blockedHashtags = ""
+    @AppStorage(DYFeedExtras.liveKey) private var feedLiveOn = true
+    @AppStorage(DYFeedExtras.adKey) private var feedAdsOn = true
+    @Environment(\.dyHashtagFilterPresented) private var hashtagFilterPresented
+    @State private var insets = EdgeInsets()
+    @State var preloader = DYPreloader()
+    @State var resume: [String: Double] = [:]
+    @State var currentID: String?
+    @State var scrollID: String?
+    @State var userScrolling = false
+    @State var scrollEndTask: Task<Void, Never>?
+    @State var initialized = false
+    @State var refreshing = false
+    @State var showComments = false
+    @State private var web: DYWebTarget?
+
+    @State private var showAppLogin = false
+    @State private var showSettings = false
+    @State private var settingsCoverID = UUID()
+    @State var tab: DYTab = {
+        let e = ProcessInfo.processInfo.environment
+        if e["RETIK_STARTLIVE"] == "1" { return .live }
+        if e["RETIK_STARTFOLLOW"] == "1" { return .follow }
+        return .recommend
+    }()
+    @StateObject private var live = DYLiveModel()
+
+    @State private var liveFromFeed = false
+    @State var searchSession: DYSearchSession?
+    @State private var searchIsSplit = false
+    private var showSearch: Bool { searchSession != nil }
+    @State var lastFeedPull = Date.distantPast
+    @State private var showMine = false
+
+    @State private var myUser: DYUser?
+    @State private var authorTarget: DYAweme.Author?
+    @Environment(\.horizontalSizeClass) private var hSize
+    @State private var showMessages = false
+
+    @State private var messagesStartOnMine = false
+
+
+
+    @State private var messagesCovering = false
+
+    private var overlayOpen: Bool { hashtagFilterPresented || (showSearch && (!searchIsSplit || searchSession?.presentsVideo == true)) || showMine || messagesCovering || authorTarget != nil }
+    @AppStorage(DDChromeMode.key) private var chromeModeRaw = DDChromeMode.classic.rawValue
+    private var chromeMode: DDChromeMode { DDChromeMode(rawValue: chromeModeRaw) ?? .classic }
+
+    @State private var topNudge: CGFloat = 0
+
+
+
+    private var topBarTopPadding: CGFloat {
+        if DYDuoMetrics.isDuoHardware { return hSize == .regular ? 0 : -80 }
+
+
+
+        let safeTop = DYDuoMetrics.windowSafeTop
+        return hSize == .regular ? safeTop : safeTop - 80
+    }
+
+    @State private var topBarWidth: CGFloat?
+    @State private var topChrome = CGRect.zero
+    @State private var pickerBottom: CGFloat = 0
+
+    @State private var layoutAModuleAnchor = DYLiveModuleAnchor()
+
+    @State private var feedHost = CGRect.zero
+    @State private var railInputActive = false
+
+    private let peek = DDPeekInfo.shared
+
+    @AppStorage("douyin_playback_rate_v1") private var playbackRate = 1.0
+    @State var noticeUnread = 0
+    @State private var wideToken = UUID()
+
+    private var chrome: some View {
+        let railMode = chromeMode.usesRail
+        return ZStack(alignment: .top) {
+            layoutRoot
+                .environment(\.dyDanmakuPickerBottom, !railMode && !commentsOpen && pickerBottom > 0 ? pickerBottom : nil)
+                .ignoresSafeArea(edges: [.top, .horizontal])
+                .environment(\.dyRootRailTab, (railMode && tab != .live) ? tab : nil)
+            if !railMode, !(tab == .live && (live.clean || live.entered)), !commentsOpen {
+                VStack(spacing: 6) {
+                    topBar
+                }
+                .padding(.top, topBarTopPadding)
+
+                .frame(width: topBarWidth)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background {
+                    GeometryReader { proxy in
+                        Color.clear.preference(key: DYTopChromeFrameKey.self, value: proxy.frame(in: .named("retik.feed")))
+                    }
+                }
+            }
+        }
+        .overlayPreferenceValue(DYFeedRailPreference.self) { entries in
+            if railMode, !commentsOpen {
+                let entry = entries.first { $0.tab == tab && (tab != .recommend || $0.id == currentID) }
+                rootActionRail(entry, selector: false)
+            }
+        }
+        .overlay {
+            if railMode, !(tab == .live && (live.clean || live.entered)), !commentsOpen {
+                if tab == .live, layoutAModuleAnchor.active, feedHost.width > 1 {
+                    layoutAModuleButton.modifier(DYRailInputLock())
+                } else {
+                    rootActionRail(nil, selector: true)
+                }
+            }
+        }
+
+        .overlayPreferenceValue(DYFeedComposerPreference.self) { entries in
+            if let composer = entries.first(where: { $0.tab == tab && (tab != .recommend || $0.id == currentID) }) {
+                composer.content
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
+            }
+        }
+        .onPreferenceChange(DYFeedInputActivePreference.self) { railInputActive = $0 }
+        .environment(\.dyRailInputActive, railInputActive)
+        .onPreferenceChange(DYTopChromeFrameKey.self) { next in
+            guard abs(next.maxY - topChrome.maxY) > 0.5 || abs(next.minY - topChrome.minY) > 0.5 else { return }
+            topChrome = next
+        }
+        .onPreferenceChange(DYLiveModuleAnchorKey.self) { next in
+            let current = layoutAModuleAnchor
+            guard next.active != current.active || next.compact != current.compact
+                    || abs(next.safeBottom - current.safeBottom) > 0.5
+                    || abs(next.safeTrailing - current.safeTrailing) > 0.5
+                    || abs(next.pane.minX - current.pane.minX) > 0.5
+                    || abs(next.pane.minY - current.pane.minY) > 0.5
+                    || abs(next.pane.width - current.pane.width) > 0.5
+                    || abs(next.pane.height - current.pane.height) > 0.5 else { return }
+            layoutAModuleAnchor = next
+        }
+        .background {
+            GeometryReader { proxy in
+                Color.clear.preference(key: DYFeedHostFrameKey.self, value: proxy.frame(in: .named("retik.feed")))
+            }
+            .allowsHitTesting(false)
+        }
+        .onPreferenceChange(DYFeedHostFrameKey.self) { next in
+            guard abs(next.minX - feedHost.minX) > 0.5 || abs(next.minY - feedHost.minY) > 0.5
+                    || abs(next.width - feedHost.width) > 0.5 || abs(next.height - feedHost.height) > 0.5 else { return }
+            feedHost = next
+        }
+
+        .modifier(DDClassicTopInset(active: !railMode))
+        .coordinateSpace(.named("retik.feed"))
+        .environment(\.dyCommentsOpen, commentsOpen)
+
+        .modifier(DYCommentBarPolicy(hidesStatus: hidesCommentStatus,
+                                     usesHorizontalStatus: horizontalCommentStatus))
+
+
+    }
+
+    private var loadedFeed: some View {
+        chrome.background(DouyinBridgeHost(bridge: bridge).frame(width: 1, height: 1).allowsHitTesting(false))
+        .task {
+            guard !initialized else { return }
+            initialized = true
+            #if DEBUG
+            if ProcessInfo.processInfo.environment["RETIK_HASHTAG_FIXTURE"] == "1", !DYOfflineDownloads.shared.isOffline {
+                feed.items = feed.allowedRecommendations(DYFeedModel.hashtagFixtures)
+                currentID = feed.items.first?.id
+                scrollID = currentID
+                return
+            }
+            #endif
+            try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .moviePlayback, options: DYLaunchMute.sessionOptions)
+            try? AVAudioSession.sharedInstance().setActive(true)
+            #if DEBUG
+            if ProcessInfo.processInfo.environment["RETIK_SELFTEST"] == "1" { Task { await DDSelfTest.run(bridge) } }
+            if ProcessInfo.processInfo.environment["RETIK_APITEST"] == "1" { Task { await DDApiProbe.run(bridge) } }
+            if ProcessInfo.processInfo.environment["RETIK_SEARCHCAT"] == "1" { Task { await DDSearchCatProbe.run(bridge) } }
+            if ProcessInfo.processInfo.environment["RETIK_IMREAD"] == "1" { Task { await DDIMReadProbe.run() } }
+            if let t = ProcessInfo.processInfo.environment["RETIK_IMSEND"], !t.isEmpty { Task { await DDIMSendProbe.run(t) } }
+            if let js = ProcessInfo.processInfo.environment["RETIK_CHATJS"], !js.isEmpty { Task { await DDChatJSProbe.run(js) } }
+            if ProcessInfo.processInfo.environment["RETIK_COMMENT_STRESS"] != nil { Task { await DDCommentStress.run(bridge) } }
+            if ProcessInfo.processInfo.environment["RETIK_LIVEPROBE"] == "1" { Task { await DDFeatureProbe.run(bridge, live: live) } }
+            #if DEBUG
+            if ProcessInfo.processInfo.environment["RETIK_APISCAN"] == "1" { Task { await DYApiScanner.run(bridge) } }
+            if ProcessInfo.processInfo.environment["RETIK_CPROBE"] == "1" { Task { await DYCommentApiProbe.run(bridge) } }
+            if ProcessInfo.processInfo.environment["RETIK_WEBAPI"] == "1" { Task { await DYWebApiProbe.run(bridge) } }
+            if ProcessInfo.processInfo.environment["RETIK_IMGUP"] == "1" { Task { await DYWebApiProbe.uploadSmoke(bridge) } }
+            if ProcessInfo.processInfo.environment["RETIK_LOGINPROBE"] == "1" { Task { await DYLoginProbe.run(bridge) } }
+            #endif
+            if ProcessInfo.processInfo.environment["RETIK_EXPORTTEST"] == "1" { Task { await DDFeatureProbe.exportHeadProbe(bridge) } }
+
+            if let spec = ProcessInfo.processInfo.environment["RETIK_AUTOSWIPE"] {
+                let parts = spec.split(separator: ",").compactMap { Double($0) }
+                let count = Int(parts.first ?? 20), dwell = parts.count > 1 ? parts[1] : 4
+                Task { @MainActor in
+                    try? await Task.sleep(for: .seconds(6))
+                    for n in 0..<count {
+                        guard let id = currentID, let i = currentIndex, i + 1 < feed.items.count else {
+                            try? await Task.sleep(for: .seconds(2)); continue
+                        }
+
+                        let wait = n % 4 == 3 ? dwell * 4 : dwell
+                        try? await Task.sleep(for: .seconds(wait))
+                        advance(from: id, to: feed.items[i + 1].id)
+                    }
+                    DYLiveModel.log("DDAUTOSWIPE done n=\(count)")
+                }
+            }
+
+            if ProcessInfo.processInfo.environment["RETIK_AUTOLIVEROOM"] == "1" {
+                Task { @MainActor in
+                    var waited = 0
+                    while live.rooms.isEmpty, waited < 24 {
+                        try? await Task.sleep(for: .milliseconds(500))
+                        waited += 1
+                    }
+                    try? await Task.sleep(for: .milliseconds(800))
+                    if !live.entered, !live.rooms.isEmpty { live.enterRoom() }
+                }
+            }
+            #endif
+            Task { myUser = try? await bridge.selfProfile() }
+            if tab == .live { return }
+            if DYOfflineDownloads.shared.isOffline {
+                await updateOfflineFeed(true)
+                if feed.offlinePlayback { return }
+            }
+
+            let handedOff = handoffID.map { id in feed.items.contains { $0.id == id } } ?? false
+            if handedOff, let id = handoffID {
+
+                DYLiveModel.log("DDHANDOFF id=\(id.suffix(6)) at=\(String(format: "%.1f", resume[id] ?? 0)) n=\(feed.items.count)")
+                currentID = id
+                scrollID = id
+            } else {
+                if let restored = feed.restoreForLaunch() {
+                    resume = restored.positions
+                    currentID = restored.currentID
+                    scrollID = currentID
+                }
+
+                if currentIndex != nil { feed.remix(after: currentIndex, keepAll: true) }
+                await feed.loadMore(bridge)
+                if currentID == nil { currentID = feed.items.first?.id }
+                focusCurrent()
+            }
+            #if DEBUG
+
+            if !handedOff, let id = ProcessInfo.processInfo.environment["RETIK_VIDEO_ID"],
+               let item = try? await bridge.awemeDetail(id) {
+
+                if let u = item.play.flatMap(URL.init(string:)) { DYStreamStore.shared.register(item, remote: u) }
+                feed.items = [item]; currentID = item.id; scrollID = item.id
+                focusCurrent()
+            }
+            let env0 = ProcessInfo.processInfo.environment
+            if let d = env0["RETIK_LIVEDELAY"], let sec = Double(d) {
+                DispatchQueue.main.asyncAfter(deadline: .now() + sec) { tab = .live }
+            }
+            let env = ProcessInfo.processInfo.environment
+            if let o = env["RETIK_OPEN"] {
+                try? await Task.sleep(nanoseconds: 2_000_000_000)
+                switch o {
+                case "search": openSearch()
+                case "mine": showMine = true
+                case "follow": tab = .follow
+                case "author": authorTarget = current?.author
+                case "comments": showComments = true
+                case "messages": showMessages = true
+                case "login": web = DYWebTarget(url: URL(string: "https://www.douyin.com/?recommend=1")!)
+                case "qr": Task { await bridge.debugQRLogin() }
+                case "export": Task { await bridge.debugExportCookies() }
+                case "import": Task { await bridge.debugImportCookies() }
+                default: break
+                }
+            }
+            if env["WUWEI_DEBUG_DOUYIN_ADVANCE"] == "1" {
+                try? await Task.sleep(nanoseconds: 6_000_000_000)
+                if feed.items.count > 1 { withAnimation { currentID = feed.items[1].id } }
+            }
+            if env["WUWEI_DEBUG_DOUYIN_LIVE"] == "1" { tab = .live }
+            if env["WUWEI_DEBUG_DOUYIN_COMMENTS"] == "1" {
+                try? await Task.sleep(nanoseconds: 2_000_000_000)
+                showComments = true
+            }
+            #endif
+        }
+        .task(id: currentID) {
+
+            guard !feed.offlinePlayback, let id = currentID, feed.items.contains(where: { $0.id == id && $0.publishedAt == nil }),
+                  let detail = try? await bridge.awemeDetail(id), !Task.isCancelled,
+                  let index = feed.items.firstIndex(where: { $0.id == id }) else { return }
+            feed.items[index].publishedAt = detail.publishedAt
+            feed.items[index].aiDeclaration = detail.aiDeclaration
+            saveSession()
+        }
+        .onChange(of: currentID) { old, new in
+
+
+            if new == nil, let old, feed.items.contains(where: { $0.id == old }) { currentID = old; return }
+
+            let wait = DYPagingDelegate.settleEndsAt - CACurrentMediaTime()
+            if wait > 0 {
+                Task { @MainActor in
+                    try? await Task.sleep(nanoseconds: UInt64((wait + 0.02) * 1_000_000_000))
+                    if currentID == new { scrollID = new }
+                }
+            } else { scrollID = new }
+
+            let t0 = CACurrentMediaTime()
+            DYSwipeProbe.mark("curID(\(new?.suffix(4) ?? "-"))")
+            focusCurrent()
+            let t1 = CACurrentMediaTime()
+            saveSession()
+            let t2 = CACurrentMediaTime()
+            reportWatch(old: old, new: new)
+            let t3 = CACurrentMediaTime()
+            if t3 - t0 > 0.016 {
+                DYLiveModel.log("DDSWIPECOST focus=\(Int((t1-t0)*1000))ms save=\(Int((t2-t1)*1000))ms watch=\(Int((t3-t2)*1000))ms n=\(feed.items.count)")
+            }
+        }
+
+        .onReceive(bridge.$signReady) { ok in if ok { refillIfStuck(reason: "sign") } }
+        .onReceive(Timer.publish(every: 2, on: .main, in: .common).autoconnect()) { _ in refillIfStuck(reason: "timer") }
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.willResignActiveNotification)) { _ in
+            saveSession()
+        }
+        .onReceive(Timer.publish(every: 30, on: .main, in: .common).autoconnect()) { _ in
+            let threads = DYThreadGuard.sample()
+            let vlc = VLCPlayerCensus.snapshot
+            DYLiveModel.log(String(format: "DDMEM 常驻=%.0fMB 缓存条数=%d 暖机=%d 发热=%d 电量模式=%d 线程=%d vlc建=%d vlc释放中=%d", DYMemoryProbe.footprintMB, DYVideoCache.limit, DYPreloader.ahead,
+                                   ProcessInfo.processInfo.thermalState.rawValue, ProcessInfo.processInfo.isLowPowerModeEnabled ? 1 : 0,
+                                   threads, vlc.created, vlc.releasing))
+
+            if DYThreadGuard.pressured {
+                DYLiveModel.log("DDTHREADGUARD threads=\(threads) ≥ \(DYThreadGuard.limit)：收掉预热")
+                preloader.clear()
+                DYFeedLiveWarm.shared.release(reason: "threads")
+            }
+        }
+        .onReceive(Timer.publish(every: 5, on: .main, in: .common).autoconnect()) { _ in
+            if DDPlayback.shared.appIsActive { saveSession() }
+        }
+        .onChange(of: feed.items.map(\.id)) { _, _ in feedGrew() }
+        .onReceive(DYOfflineDownloads.shared.$isOffline.removeDuplicates()) { offline in
+            Task { await updateOfflineFeed(offline) }
+        }
+        .onReceive(DYOfflineDownloads.shared.$storageRevision) { _ in
+            Task { await refreshOfflineQueueIfNeeded() }
+        }
+        .modifier(DYOfflineAutomaticDownload(ready: initialized && !feed.items.isEmpty && !feed.offlinePlayback) { try await offlineCandidates($0) })
+        .task(id: blockedHashtags + (feedLiveOn ? "|live" : "|nolive") + (feedAdsOn ? "|ad" : "|noad")) { await applyHashtagFilter() }
+        .onDisappear {
+            live.stop()
+            preloader.clear()
+            DDPlayback.shared.endSettingsCover(settingsCoverID)
+        }
+    }
+
+
+    private func reloadAfterLogin() {
+        live.reset()
+        reloadRecommendationsAfterLogin()
+        if tab == .live { Task { await live.load(bridge, reset: true) } }
+    }
+
+    var body: some View {
+        loadedFeed
+        .modifier(DYSearchPresentation(bridge: bridge, session: $searchSession, isSplit: $searchIsSplit,
+                                      onOpen: { showComments = false }))
+        .environment(\.dyOpenLiveRoom, { room in
+            DYSearchSession.transition { searchSession = nil }
+            enterFeedLive(room)
+        })
+        .onChange(of: showComments) { _, shown in if shown { searchSession = nil } }
+        .environment(\.dyOpenSettings, { showSettings = true })
+        .sheet(isPresented: $showSettings, onDismiss: {
+            DDPlayback.shared.endSettingsCover(settingsCoverID)
+            if feed.offlinePlayback { Task { await updateOfflineFeed(true, refresh: true) } }
+        }) {
+            DYSettingsScreen(onCacheCleared: { focusCurrent() },
+                             offlineCandidateSource: { try await offlineCandidates($0) },
+                             offlineInteractionBridge: bridge)
+                .onAppear { DDPlayback.shared.beginSettingsCover(settingsCoverID) }
+        }
+        .fullScreenCover(item: $web, onDismiss: {
+
+            reloadAfterLogin()
+        }) { t in
+            DouyinWebScreen(start: t.url)
+        }
+        .sheet(isPresented: $showAppLogin, onDismiss: { reloadAfterLogin() }) { DYAppLoginScreen() }
+        .fullScreenCover(isPresented: $showMessages, onDismiss: { DDPlayback.shared.releaseCover(); messagesStartOnMine = false }) {
+
+            DYMessagesScreen(bridge: bridge, onClose: { showMessages = false },
+                             mineContent: AnyView(DYMineScreen(bridge: bridge,
+                                 onLogin: { reloadAfterLogin() },
+                                 onAuthor: { a in showMessages = false; DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { authorTarget = a.author } },
+                                 embedded: true)),
+                             startsOnMine: messagesStartOnMine,
+                             onWeb: { u in
+                showMessages = false
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { web = DYWebTarget(url: u) }
+            })
+
+            .onAppear { DDPlayback.shared.pauseAll(reason: .cover) }
+        }
+        .task { await refreshNoticeUnread() }
+        .task {
+            #if DEBUG
+
+            if ProcessInfo.processInfo.environment["RETIK_MSGTEST"] == "1" {
+                try? await Task.sleep(for: .seconds(8))
+                showMessages = true
+                DYLiveModel.log("DDMSGTEST auto-open messages")
+            }
+            #endif
+        }
+        .task {
+
+            guard tab != .live else { return }
+            do { try await Task.sleep(for: .seconds(2)) } catch { return }
+            guard live.rooms.isEmpty, !Task.isCancelled else { return }
+            await live.load(bridge, reset: true)
+        }
+        .onChange(of: showMessages) { _, open in
+            if open {
+                DYMessageOpenProbe.tapped()
+                DDPlayback.shared.pauseAll(reason: .cover)
+                Task { @MainActor in
+                    try? await Task.sleep(for: .milliseconds(350))
+                    if showMessages { messagesCovering = true }
+                }
+            } else {
+                messagesCovering = false
+                Task { await refreshNoticeUnread() }
+            }
+        }
+        .modifier(DYDMBannerModifier(messagesVisible: showMessages, openMessages: { showMessages = true }))
+
+        .modifier(DDReleaseNotesModifier())
+    }
+
+    @ViewBuilder
+    private var layoutRoot: some View {
+        GeometryReader { geo in
+            let wide = DYFeedOrientation.playAreaIsWide(geo)
+            let panelW = sidePanelWidth(geo)
+
+            let nudge = panelW > 0 ? 0 : DYDuoMetrics.topBarLeftShift(geo)
+            let barW: CGFloat? = panelW > 0 ? geo.size.width - panelW : nil
+            flatArrangement(geo)
+                .onAppear { topNudge = nudge; topBarWidth = barW }
+                .onChange(of: nudge) { _, n in topNudge = n }
+                .onChange(of: barW) { _, v in withAnimation(.snappy) { topBarWidth = v } }
+                .onAppear { feed.screenWide = wide }
+                .onChange(of: wide) { _, w in
+
+                    let token = UUID(); wideToken = token
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
+                        guard wideToken == token, feed.screenWide != w else { return }
+                        feed.screenWide = w
+                        remixUpcoming()
+                    }
+                }
+        }
+    }
+
+
+
+    private func foldPanes(_ geo: GeometryProxy) -> (video: CGRect, panel: CGRect, book: Bool)? {
+        tab == .recommend ? DYDuoMetrics.videoCommentPanes(geo) : nil
+    }
+
+
+
+
+
+    private var commentItem: DYAweme? { tab == .follow ? followCommentItem : (current?.live == nil ? current : nil) }
+
+    private var horizontalCommentStatus: Bool {
+        (bookFoldComments || (duoLandscapeWindow && showComments))
+            && !showSearch && authorTarget == nil && tab != .live && commentItem != nil
+    }
+    private var hidesCommentStatus: Bool {
+        (hingeClosed || stacksLandscapeComments) && showComments && !showSearch
+            && authorTarget == nil && tab != .live && commentItem != nil
+    }
+
+
+    private var commentsOpen: Bool {
+        !showSearch && tab != .live && commentItem != nil && (showComments || residentComments)
+    }
+
+    private func sidePanelWidth(_ geo: GeometryProxy) -> CGFloat {
+        let resident = DYCommentPaneMetrics(geo, isPresented: false, allowsResident: !showSearch && tab != .live)
+        return resident.showsPane && resident.sideBySide ? geo.size.width - resident.videoSize.width : 0
+    }
+
+    private func flatArrangement(_ geo: GeometryProxy) -> some View {
+
+        DYCommentStage(geo: geo, bridge: bridge, aweme: commentItem, showComments: $showComments,
+                       showSearch: showSearch, isLive: tab == .live,
+                       stacksLandscapeComments: stacksLandscapeComments,
+                       hidesCommentStatus: hidesCommentStatus, horizontalCommentStatus: horizontalCommentStatus,
+                       onPage: tab == .recommend ? { pageBy($0) } : nil,
+                       onLiveTap: tab == .recommend ? current?.live.map { l in { enterFeedLive(l.room) } } : nil,
+                       feed: { feedArea },
+                       onLayout: { resident, bookFold in
+                           residentComments = resident
+                           bookFoldComments = bookFold
+                       })
+    }
+
+
+
+    private func selectTab(_ target: DYTab) {
+        DYLiveModel.log("DDTAB select target=\(target) from=\(tab) screen=upstream")
+        guard tab != target else { return }
+        if target != .live {
+            queuedLiveAction = nil
+            liveModuleRequest = nil
+        }
+        tab = target
+    }
+
+    @ViewBuilder
+    private var feedArea: some View {
+        ZStack(alignment: .top) {
+            if tab == .live {
+                DYLiveFeed(bridge: bridge, model: live, onWeb: { u in web = DYWebTarget(url: u) }, active: web == nil && !overlayOpen,
+                           topChrome: chromeMode.usesRail ? .zero : topChrome, screenInsets: insets,
+                           moduleRequest: liveModuleRequest, classicPreviewChrome: !chromeMode.usesRail,
+
+
+                           onChannelDragEnd: { dx, _, _, _ in
+                               guard !live.entered, dx > 70 else { return }
+                               DYLiveModel.log("DDLIVE swipe-back dx=\(Int(dx))")
+                               selectTab(.recommend)
+                           })
+            } else if tab == .follow {
+                DYFollowFeed(bridge: bridge, insets: insets, active: tab == .follow && web == nil && !overlayOpen,
+                             onAuthor: { a in authorTarget = a.author },
+                             onLogin: { showAppLogin = true },
+                             onToast: { showToast($0) }, onComments: { item in
+                                 followCommentItem = item; showComments = true
+                             })
+            } else {
+                recommendArea
+            }
+            if let t = feed.toast {
+                Text(t).font(.footnote.weight(.medium)).foregroundStyle(.white)
+                    .padding(.horizontal, 14).padding(.vertical, 8)
+                    .background(Capsule().fill(.black.opacity(0.62)))
+                    .frame(maxHeight: .infinity, alignment: .center)
+                    .transition(.opacity)
+                    .allowsHitTesting(false)
+                    .accessibilityIdentifier("douyin.toast")
+            }
+            #if DEBUG
+
+            Text(currentID ?? "-").font(.caption2).opacity(0.01)
+                .accessibilityIdentifier("douyin.currentID")
+                .allowsHitTesting(false)
+            Text(String(format: "%g", playbackRate)).font(.caption2).opacity(0.01)
+                .accessibilityIdentifier("douyin.rate")
+                .allowsHitTesting(false)
+            DYRefreshProbeAnchor()
+            #endif
+        }
+
+
+        .ignoresSafeArea(edges: [.top, .horizontal])
+        .background {
+            GeometryReader { geo in
+                Color.clear
+                    .onAppear { insets = geo.safeAreaInsets
+                    }
+                    .onChange(of: geo.safeAreaInsets) { _, v in insets = v }
+            }
+        }
+        .onChange(of: tab) { _, t in
+            if t == .recommend { focusCurrent() } else { preloader.clear() }
+            if t != .live { live.stop() }
+        }
+        .onChange(of: live.entered) { _, entered in
+            guard !entered, liveFromFeed else { return }
+            liveFromFeed = false
+            DYLiveModel.log("DDFEEDLIVE back to recommend")
+            if tab == .live { selectTab(.recommend) }
+        }
+        .onChange(of: tab) { _, t in if t != .live { liveFromFeed = false } }
+        .fullScreenCover(isPresented: $showMine, onDismiss: { DDPlayback.shared.releaseCover() }) {
+            DYMineScreen(bridge: bridge,
+                         onLogin: { reloadAfterLogin() },
+                         onAuthor: { a in authorTarget = a.author })
+                .onAppear { DDPlayback.shared.pauseAll(reason: .cover) }
+        }
+        .sheet(item: $authorTarget) { a in
+            NavigationStack {
+                DYAuthorScreen(bridge: bridge, author: a, onWeb: { u in web = DYWebTarget(url: u) })
+            }
+                .presentationDetents([.medium, .large])
+                .presentationBackground(Color.ddBackground)
+        }
+
+    }
+
+    private var topBar: some View {
+        HStack(spacing: 16) {
+            DYChannelPicker(selection: tab, refreshing: refreshing,
+                            foreground: theme.media.onMedia.color(for: scheme),
+                            unreadCount: noticeUnread,
+                            onMessages: { showMessages = true }) {
+                tapChannel($0, switchTab: selectTab)
+            }
+            .onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).maxY } action: { pickerBottom = $0 }
+            DYTopProfileButton(avatar: myUser?.avatar.flatMap(URL.init(string:))) { showMine = true }
+        }
+        .fixedSize()
+        .themeShadow(.mediaLabel)
+        .frame(maxWidth: .infinity, alignment: .center)
+        .frame(minHeight: 54)
+        .padding(.trailing, topNudge)
+        .padding(.top, hSize == .regular ? 23 : 76)
+    }
+
+
+
+    private func rootActionRail(_ entry: DYFeedRailEntry?, selector: Bool) -> some View {
+        let groupHeight = 3 * CGFloat(50) + 44 + 3 * theme.media.actionItemSpacing + 16
+        let railHeight = 50 + theme.media.actionGroupSpacing + groupHeight + theme.media.actionGroupSpacing + 50
+        return DYAdaptiveActionRail { edge in
+
+
+            GeometryReader { safeGeometry in
+                let columnInset = edge == .leading ? safeGeometry.safeAreaInsets.leading : safeGeometry.safeAreaInsets.trailing
+
+                let outerPadding = columnInset > 0 ? max(0, (columnInset - 54) / 2 + theme.media.expandedRailOpticalInset) : 12
+                GeometryReader { geometry in
+
+                    DDBoostFade {
+                        VStack(spacing: theme.media.actionGroupSpacing) {
+                            if selector {
+                                moduleMenu(edge: edge)
+                            } else {
+                                Color.clear.frame(height: 50).allowsHitTesting(false)
+                            }
+                            if let entry {
+                                entry.actions.id("\(entry.tab)-\(entry.id)")
+                            }
+                        }
+                    }
+                    .frame(width: 54, height: railHeight, alignment: .top)
+                    .modifier(DYRailReservedNudge(railEdge: edge, verticalSpace: (-max(0, geometry.size.height - railHeight - 92))...92))
+                    .padding(.horizontal, outerPadding)
+                    .padding(.bottom, 92)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity,
+                           alignment: edge == .leading ? .bottomLeading : .bottomTrailing)
+                }
+
+                .ignoresSafeArea(edges: .horizontal)
+            }
+
+
+            .ignoresSafeArea(.keyboard)
+        }
+        .modifier(DYRailInputLock())
+    }
+
+
+
+    private var railProgressRing: some View {
+        DDRailProgressRing(show: chromeMode.usesRail && tab != .live,
+                           fg: theme.media.onMedia.color(for: scheme))
+    }
+
+
+
+
+    @ViewBuilder
+    private func moduleMenu(edge: HorizontalEdge, opensUpward: Bool = false) -> some View {
+        minimalModuleButton(edge: edge, opensUpward: opensUpward)
+    }
+
+
+    private var layoutAModuleButton: some View {
+        let place = DYLiveLayoutToggle.layoutAModuleFrame(
+            interaction: layoutAModuleAnchor.pane,
+            button: CGSize(width: 54, height: DDRailMetrics.entryDiameter),
+            compact: layoutAModuleAnchor.compact,
+            safeBottom: layoutAModuleAnchor.safeBottom,
+            safeTrailing: layoutAModuleAnchor.safeTrailing)
+        return ZStack {
+            Color.clear.allowsHitTesting(false)
+            moduleMenu(edge: .trailing, opensUpward: true)
+                .position(x: place.midX - feedHost.minX, y: place.midY - feedHost.minY)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    private var moduleCircleLabel: some View {
+        let ringOn = chromeMode.usesRail && tab != .live
+
+        let glass: CGFloat = ringOn ? DDRailMetrics.entryDiameter - 8 : DDRailMetrics.entryDiameter
+        return ZStack {
+            Image(systemName: tab.symbol)
+                .font(.system(size: theme.media.moduleGlyphSize, weight: .regular, design: .rounded))
+                .foregroundStyle(theme.media.onMedia.color(for: scheme))
+                .frame(width: glass, height: glass)
+                .contentShape(Circle())
+                .ddMediaGlassCircle()
+            railProgressRing
+        }
+
+        .frame(width: DDRailMetrics.entryDiameter, height: DDRailMetrics.entryDiameter)
+        .frame(width: 54)
+    }
+
+
+
+
+
+    @State private var minimalMenuOpen = false
+    @State private var queuedLiveAction: DYLiveModuleRequest.Action?
+    @State private var liveModuleRequest: DYLiveModuleRequest?
+
+    private func queueLiveModule(_ action: DYLiveModuleRequest.Action) {
+        queuedLiveAction = action
+
+        if !minimalMenuOpen { publishQueuedLiveModule() }
+    }
+
+    private func publishQueuedLiveModule() {
+        guard let action = queuedLiveAction else { return }
+        queuedLiveAction = nil
+        let token = (liveModuleRequest?.token ?? 0) + 1
+        DYLiveModel.log("DDLIVEMODULE publish \(action) token=\(token) menuOpen=\(minimalMenuOpen)")
+        liveModuleRequest = DYLiveModuleRequest(token: token, action: action)
+    }
+
+    private func minimalModuleButton(edge: HorizontalEdge, opensUpward: Bool = false) -> some View {
+        moduleCircleLabel
+            .contentShape(Circle())
+            .modifier(DDPressHold(
+
+                threshold: 0.35,
+                onPressChanged: { pressing in
+                    guard chromeMode.hidesInfo else { return }
+
+
+                    if pressing { withAnimation(.easeOut(duration: 0.1)) { peek.show() } }
+                    else if !minimalMenuOpen { peek.hide() }
+                },
+                onTap: {
+                    DYLiveModel.log("DDTAB module-open")
+                    minimalMenuOpen = true
+                    if chromeMode.hidesInfo { peek.show() }
+                }))
+            .popover(isPresented: $minimalMenuOpen,
+                     attachmentAnchor: .point(opensUpward ? .top : (edge == .trailing ? .leading : .trailing)),
+                     arrowEdge: opensUpward ? .bottom : (edge == .trailing ? .trailing : .leading)) {
+                VStack(alignment: .leading, spacing: 0) {
+                    ForEach(DYTab.allCases, id: \.self) { target in
+                        minimalMenuRow(target == .recommend && tab == .recommend ? "刷新推荐" : target.title,
+                                       target == .recommend && tab == .recommend ? "arrow.clockwise" : target.symbol,
+                                       selected: tab == target, id: "douyin.module.item.\(target)") {
+                            tapChannel(target, switchTab: selectTab)
+                        }
+                    }
+                    if tab == .live {
+                        Divider().padding(.vertical, 4)
+                        minimalMenuRow("我的关注", "person.2", id: "douyin.module.live.follow") {
+                            queueLiveModule(.followedLive)
+                        }
+                        minimalMenuRow("发现更多", "square.grid.2x2", id: "douyin.module.live.discover") {
+                            queueLiveModule(.discover)
+                        }
+                    }
+                    Divider().padding(.vertical, 4)
+                    minimalMenuRow("搜索", "magnifyingglass", id: "douyin.module.search") { openSearch() }
+
+                    minimalMenuRow("信息", "bubble.left.and.bubble.right", badge: noticeUnread > 0, id: "douyin.module.messages") {
+                        messagesStartOnMine = false; showMessages = true
+                    }
+                    minimalMenuRow("我的", "person.crop.circle", id: "douyin.module.mine") {
+                        messagesStartOnMine = true; showMessages = true
+                    }
+                }
+                .padding(.vertical, 8)
+                .frame(minWidth: 170)
+                .presentationCompactAdaptation(.popover)
+            }
+            .onChange(of: minimalMenuOpen) { _, open in
+
+
+                if !open, chromeMode.hidesInfo { peek.hide() }
+                if !open { publishQueuedLiveModule() }
+            }
+            .accessibilityElement(children: .ignore)
+            .accessibilityAddTraits(.isButton)
+            .accessibilityLabel("切换模块，当前\(tab.title)")
+            .accessibilityIdentifier("douyin.module.menu")
+            .accessibilityAction { minimalMenuOpen = true }
+    }
+
+    private func minimalMenuRow(_ title: String, _ symbol: String, selected: Bool = false, badge: Bool = false, id: String, action: @escaping () -> Void) -> some View {
+        Button {
+
+
+
+            var t = Transaction()
+            t.disablesAnimations = true
+            peek.hideNow()
+            withTransaction(t) { minimalMenuOpen = false }
+            DYLiveModel.log("DDTAB menu-row \(id)")
+            DispatchQueue.main.async { action() }
+        } label: {
+            HStack(spacing: 10) {
+                Image(systemName: symbol).frame(width: 22)
+                Text(title)
+                if badge {
+                    Circle().fill(theme.status.danger.color(for: scheme))
+                        .frame(width: 8, height: 8)
+                        .accessibilityIdentifier("douyin.module.messages.badge")
+                }
+                Spacer(minLength: 12)
+                if selected { Image(systemName: "checkmark") }
+            }
+            .padding(.horizontal, 16).padding(.vertical, 10)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier(id)
+    }
+
+    @ViewBuilder
+    private var recommendArea: some View {
+        ZStack(alignment: .topLeading) {
+            if feed.items.isEmpty {
+                VStack(spacing: WuWeiDesign.Spacing.md) {
+                    if let e = feed.error {
+                        Text(e).font(.footnote).multilineTextAlignment(.center)
+                            .foregroundStyle(Color.secondary)
+                        HStack {
+                            Button("重试") { Task { await feed.loadMore(bridge); currentID = feed.items.first?.id } }
+                                .buttonStyle(.borderedProminent)
+                            Button("打开网页版") { web = DYWebTarget(url: DouyinWeb.home) }
+                                .buttonStyle(.bordered)
+                        }
+                    } else {
+                        ProgressView().tint(.primary)
+                        Text(bridge.ready ? "加载推荐…" : "连接抖音…").font(.footnote)
+                            .foregroundStyle(Color.secondary)
+                    }
+                    DYHashtagFilterButton(tags: []).buttonStyle(.bordered)
+                }
+                .padding()
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+
+                DYFeedPager(items: feed.items, currentID: $currentID, scrollID: $scrollID,
+                            userScrolling: $userScrolling, scrollEndTask: $scrollEndTask) { item, isCurrentItem in
+                    if let live = item.live {
+                        DYFeedLivePage(item: item, live: live,
+                                       isCurrent: isCurrentItem && web == nil && tab == .recommend && !overlayOpen && !showSettings,
+                                       insets: insets, onEnter: { enterFeedLive($0) })
+                    } else {
+                        page(for: item, isCurrentItem: isCurrentItem)
+                    }
+                }
+            }
+        }
+    }
+
+
+    private func enterFeedLive(_ room: DYLiveRoom) {
+        liveFromFeed = true
+        selectTab(.live)
+        live.open(room)
+    }
+
+
+    private func page(for item: DYAweme, isCurrentItem: Bool) -> some View {
+        let extras = AnyView(moreExtrasMenu(item))
+        let active = isCurrentItem && web == nil && tab == .recommend && !overlayOpen && !showSettings
+        return DYVideoPage(item: item,
+                           isCurrent: active,
+                           insets: insets,
+                           resume: resume[item.id],
+                           liked: feed.liked.contains(item.id),
+                           collected: feed.collected.contains(item.id),
+                           onLike: { toggleLike(item.id, force: nil) },
+                           onCollect: { toggleCollect(item.id) },
+                           onDoubleTap: { toggleLike(item.id, force: true) },
+                           onComments: { withAnimation(.snappy) { showComments.toggle() } },
+                           onSearch: { openSearch() },
+                           onAuthor: { authorTarget = item.author },
+                           onSavePosition: { resume[item.id] = $0; saveSession() },
+                           preloader: preloader,
+                           bridge: bridge,
+                           onToast: { showToast($0) },
+                           onDislike: { dislike(item.id) },
+                           moreExtras: extras,
+                           onEnded: { playNext(after: item.id) })
+            .environment(\.dyOfflineVideoPlayback, offlinePlaybackContext(for: item))
+    }
+
+    private func rateTitle(_ r: Double) -> String { r == 1 ? "正常速度" : String(format: "%g 倍速", r) }
+
+
+    @ViewBuilder
+    private func moreExtrasMenu(_ item: DYAweme) -> some View {
+        Section { DYSettingsButton() }
+    }
+
+}
+
+struct DYWebTarget: Identifiable { let id = UUID(); let url: URL }
+
+
+
+private struct DDRailProgressRing: View {
+    @Environment(\.appTheme) private var theme
+    let show: Bool
+    let fg: Color
+    @ObservedObject private var railProgress = DDRailProgress.shared
+
+    var body: some View {
+
+        let d = DDRailMetrics.entryDiameter
+        let lw = theme.media.progressRingWidth
+        return ZStack {
+            if show {
+                Circle().stroke(fg.opacity(theme.media.progressRingTrackOpacity), lineWidth: lw)
+
+
+
+                DDRingArc(fraction: max(railProgress.fraction, 0.004), color: UIColor(fg), lineWidth: lw)
+            }
+        }
+        .padding(lw / 2)
+        .frame(width: d, height: d)
+        .allowsHitTesting(false)
+
+        .accessibilityElement(children: .ignore)
+        .accessibilityIdentifier("douyin.module.ring")
+        .accessibilityValue(show ? "\(Int(railProgress.fraction * 100))%" : "")
+        .accessibilityHidden(!show)
+    }
+}
+
+enum DDRailMetrics {
+    static let entryDiameter: CGFloat = 50
+}
+
+
+
+
+struct DDPressHold: ViewModifier {
+    let threshold: Double
+
+    var onHoldChanged: (Bool) -> Void = { _ in }
+
+    let onPressChanged: (Bool) -> Void
+
+    let onTap: () -> Void
+    @State private var startedAt: Date?
+    @State private var holding = false
+    @State private var timer: Task<Void, Never>?
+
+    func body(content: Content) -> some View {
+        content.gesture(
+            DragGesture(minimumDistance: 0)
+                .onChanged { _ in
+                    guard startedAt == nil else { return }
+                    startedAt = Date()
+                    onPressChanged(true)
+                    timer = Task { @MainActor in
+                        try? await Task.sleep(nanoseconds: UInt64(threshold * 1_000_000_000))
+                        guard !Task.isCancelled, startedAt != nil else { return }
+                        holding = true
+                        onHoldChanged(true)
+                    }
+                }
+                .onEnded { value in
+                    timer?.cancel(); timer = nil
+                    let wasHolding = holding
+                    let moved = abs(value.translation.width) >= 20 || abs(value.translation.height) >= 20
+                    startedAt = nil; holding = false
+                    if wasHolding { onHoldChanged(false) }
+                    if !wasHolding, !moved {
+                        onTap()
+                    }
+                    onPressChanged(false)
+                })
+    }
+}
+
+
+struct DDClassicTopInset: ViewModifier {
+    let active: Bool
+    func body(content: Content) -> some View {
+        if active { content.ignoresSafeArea(edges: [.top, .horizontal]) } else { content }
+    }
+}
+
+
+
+
+
+enum DDChromeMode: String, CaseIterable, Identifiable {
+    case classic, rail, minimal, duoClassic
+    static let key = "douyin_chrome_mode_v1"
+    var id: String { rawValue }
+    var title: String {
+        switch self { case .classic: "默认"; case .rail: "简洁"; case .minimal: "极简"; case .duoClassic: "经典" }
+    }
+    var symbol: String {
+        switch self { case .classic: "rectangle.topthird.inset.filled"; case .rail: "sidebar.right"; case .minimal: "rectangle"; case .duoClassic: "play.rectangle.on.rectangle" }
+    }
+    var usesRail: Bool { self == .rail || self == .minimal }
+    static var availableCases: [Self] {
+        if #available(iOS 27.1, *) { return allCases }
+        return [.classic, .rail, .minimal]
+    }
+    var hidesInfo: Bool { self == .minimal }
+}
+
+
+enum DDAppVersion {
+    static var display: String {
+        let info = Bundle.main.infoDictionary
+        let v = info?["CFBundleShortVersionString"] as? String ?? "?"
+        let b = info?["CFBundleVersion"] as? String ?? "?"
+        return "\(v) (\(b))"
+    }
+}
+
+private struct DYChannelPicker: View {
+    private let channelSlotWidth: CGFloat = 52
+    private let channelSlotHeight: CGFloat = 48
+    private let pickerSpacing: CGFloat = 6
+
+    let selection: DYTab
+    var channels: [DYTab] = DYTab.allCases
+    let refreshing: Bool
+    let foreground: Color
+    var unreadCount = 0
+    var onMessages: (() -> Void)? = nil
+    let onSelect: (DYTab) -> Void
+    @Namespace private var highlight: Namespace.ID
+    @State private var visualSelection: DYTab?
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion: Bool
+
+    private func channelName(_ channel: DYTab) -> String {
+        switch channel {
+        case .follow: "follow"
+        case .recommend: "recommend"
+        case .live: "live"
+        }
+    }
+
+    private func channelButton(_ channel: DYTab) -> some View {
+        let selected = selection == channel
+        let visualSelected = (visualSelection ?? selection) == channel
+        let value = channel == .recommend && refreshing ? "正在刷新" : selected ? "已选择" : ""
+        let hint = selected && channel == .recommend ? "再次点击刷新推荐" : "切换频道"
+        return Button { onSelect(channel) } label: {
+            Text(channel.title)
+                .font(.subheadline.weight(visualSelected ? .semibold : .medium))
+                .foregroundStyle(foreground.opacity(visualSelected ? 1 : 0.8))
+                .lineLimit(1)
+                .fixedSize()
+
+                .frame(width: channelSlotWidth, height: channelSlotHeight)
+                .background {
+                    if visualSelected {
+                        Capsule().fill(.white.opacity(0.20))
+                            .padding(3)
+                            .matchedGeometryEffect(id: "channel-selection", in: highlight,
+                                                   properties: .frame, anchor: .center)
+                    }
+                }
+                .contentShape(.rect)
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier("douyin.channel.\(channelName(channel))")
+        .accessibilityValue(value)
+        .accessibilityAddTraits(selected ? .isSelected : [])
+        .accessibilityHint(hint)
+    }
+
+    var body: some View {
+        HStack(spacing: pickerSpacing) {
+            ForEach(channels, id: \.self) { channel in
+                channelButton(channel)
+            }
+            if let onMessages {
+                Rectangle()
+                    .fill(foreground.opacity(0.22))
+                    .frame(width: 1, height: 24)
+                    .padding(.horizontal, 2)
+                Button(action: onMessages) {
+                    ZStack(alignment: .topTrailing) {
+                        Image(systemName: "bubble.left")
+                            .font(.system(size: 17, weight: .medium))
+                            .foregroundStyle(foreground)
+                            .frame(width: 48, height: 48)
+                            .contentShape(Circle())
+                        if unreadCount > 0 {
+                            Text(unreadCount > 99 ? "99+" : "\(unreadCount)")
+                                .font(.system(size: 9, weight: .bold, design: .rounded))
+                                .foregroundStyle(.white)
+                                .padding(.horizontal, 4)
+                                .frame(minWidth: 16, minHeight: 16)
+                                .background(Capsule().fill(.red))
+                                .offset(x: -1, y: 2)
+                        }
+                    }
+                    .frame(width: 48, height: 48)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("信息")
+                .accessibilityIdentifier("douyin.messages.top")
+                .accessibilityValue(unreadCount > 0 ? "有 \(unreadCount) 条未读" : "")
+            }
+        }
+        .padding(.horizontal, 8)
+        .padding(.vertical, 3)
+        .layoutPriority(1)
+        .glassEffect(.regular, in: .capsule)
+        .environment(\.colorScheme, .dark)
+
+        .onAppear { visualSelection = selection }
+        .onChange(of: selection) { _, next in
+            var transaction = Transaction()
+            transaction.animation = reduceMotion ? nil : .snappy(duration: 0.24)
+
+            transaction.disablesAnimations = false
+            withTransaction(transaction) { visualSelection = next }
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("频道")
+    }
+}
+
+private struct DYTopProfileButton: View {
+    let avatar: URL?
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            CachedAsyncImage(url: avatar) { image in
+                image.resizable().scaledToFill()
+            } placeholder: {
+                Image(systemName: "person.fill")
+                    .font(.system(size: 17, weight: .medium))
+                    .foregroundStyle(.white)
+            }
+            .frame(width: 28, height: 28)
+            .clipShape(Circle())
+            .frame(width: 44, height: 44)
+            .contentShape(Circle())
+            .glassEffect(.regular.interactive(), in: .circle)
+            .environment(\.colorScheme, .dark)
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("我的")
+        .accessibilityIdentifier("douyin.mine.top")
+    }
+}
+
+enum DYTab: CaseIterable { case follow, recommend, live
+    var symbol: String {
+        switch self {
+        case .follow: "heart.fill"
+        case .recommend: "play.rectangle"
+        case .live: "dot.radiowaves.left.and.right"
+        }
+    }
+
+    var title: String {
+        switch self {
+        case .follow: "关注"
+        case .recommend: "推荐"
+        case .live: "直播"
+        }
+    }
+}
+
+
+
+
+enum DYFollowFeedSelection {
+    static func restored(preserved: String?, ids: [String]) -> String? {
+        if let preserved, ids.contains(preserved) { return preserved }
+        return ids.first
+    }
+}
+
+
+struct DYClassicChannelDrag: Equatable {
+    var fraction: CGFloat
+    var neighbor: DYTab?
+    var authorEdge: Bool
+
+
+    static let order: [DYTab] = [.live, .follow, .recommend]
+
+    static func update(tab: DYTab, translation: CGFloat, width: CGFloat, order: [DYTab] = DYClassicChannelDrag.order) -> DYClassicChannelDrag {
+        let width = max(width, 1)
+        let raw = translation / width
+        let neighbor = Self.neighbor(of: tab, toward: raw, order: order)
+        let authorEdge = neighbor == nil && tab == order.last && raw < 0
+        let fraction = neighbor == nil ? raw * 0.2 : min(1, max(-1, raw))
+        return DYClassicChannelDrag(fraction: fraction, neighbor: neighbor, authorEdge: authorEdge)
+    }
+
+    static func neighbor(of tab: DYTab, toward fraction: CGFloat, order: [DYTab] = DYClassicChannelDrag.order) -> DYTab? {
+        guard let index = order.firstIndex(of: tab) else { return nil }
+        if fraction < 0, index + 1 < order.count { return order[index + 1] }
+        if fraction > 0, index > 0 { return order[index - 1] }
+        return nil
+    }
+
+
+
+
+    static let maxCommitDistance: CGFloat = 220
+
+
+    static func commits(translation: CGFloat, predicted: CGFloat, width: CGFloat) -> Bool {
+        let threshold = min(max(width, 1) * 0.5, maxCommitDistance)
+        return abs(translation) >= threshold || abs(predicted) >= threshold
+    }
+
+
+    static func opensAuthor(authorEdge: Bool, translation: CGFloat, predicted: CGFloat, width: CGFloat, cancelled: Bool) -> Bool {
+        !cancelled && authorEdge && translation < 0 && commits(translation: translation, predicted: predicted, width: width)
+    }
+}
+
+
+
+
+
+struct DYVideoPage: View {
+    @AppStorage(DDChromeMode.key) private var chromeModeRaw = DDChromeMode.classic.rawValue
+    @Environment(\.dySearchCoversVideo) private var searchCoversVideo
+    @Environment(\.dyHashtagFilterPresented) private var filterPresented
+    @Environment(\.dyStandaloneBack) private var standaloneBack
+    let onSearch: () -> Void
+    var moreExtras: AnyView
+    var onBack: (() -> Void)?
+    let item: DYAweme
+    let isCurrent: Bool
+    let insets: EdgeInsets
+    let resume: Double?
+    let liked: Bool
+    let collected: Bool
+    let onLike: () -> Void
+    let onCollect: () -> Void
+    let onDoubleTap: () -> Void
+    let onComments: () -> Void
+    let onAuthor: () -> Void
+    let onSavePosition: (Double) -> Void
+    let preloader: DYPreloader
+    let bridge: DouyinBridge?
+    let onToast: ((String) -> Void)?
+
+    let onDislike: (() -> Void)?
+
+    var onEnded: (() -> Void)? = nil
+    var onShowFollowing: (() -> Void)? = nil
+    var onNavigateLeft: (() -> Void)? = nil
+    var onChannelDrag: ((CGFloat, CGFloat) -> Void)? = nil
+    var onChannelDragEnd: ((CGFloat, CGFloat, CGFloat, Bool) -> Void)? = nil
+    init(item: DYAweme, isCurrent: Bool, insets: EdgeInsets, resume: Double?, liked: Bool, collected: Bool,
+         onLike: @escaping () -> Void, onCollect: @escaping () -> Void, onDoubleTap: @escaping () -> Void,
+         onComments: @escaping () -> Void, onSearch: @escaping () -> Void = {}, onAuthor: @escaping () -> Void, onSavePosition: @escaping (Double) -> Void,
+         preloader: DYPreloader, bridge: DouyinBridge? = nil, onToast: ((String) -> Void)? = nil,
+         onDislike: (() -> Void)? = nil, moreExtras: AnyView = AnyView(EmptyView()),
+         onEnded: (() -> Void)? = nil,
+         onShowFollowing: (() -> Void)? = nil, onNavigateLeft: (() -> Void)? = nil, onBack: (() -> Void)? = nil,
+         onChannelDrag: ((CGFloat, CGFloat) -> Void)? = nil,
+         onChannelDragEnd: ((CGFloat, CGFloat, CGFloat, Bool) -> Void)? = nil) {
+        self.item = item; self.isCurrent = isCurrent; self.insets = insets; self.resume = resume
+        self.liked = liked; self.collected = collected
+        self.onLike = onLike; self.onCollect = onCollect; self.onDoubleTap = onDoubleTap
+        self.onComments = onComments; self.onAuthor = onAuthor; self.onSavePosition = onSavePosition
+        self.preloader = preloader; self.bridge = bridge; self.onToast = onToast
+        self.onDislike = onDislike
+        self.onEnded = onEnded
+        self.onShowFollowing = onShowFollowing
+        self.onNavigateLeft = onNavigateLeft
+        self.onSearch = onSearch; self.moreExtras = moreExtras; self.onBack = onBack
+        self.onChannelDrag = onChannelDrag
+        self.onChannelDragEnd = onChannelDragEnd
+    }
+
+    var body: some View {
+        Group {
+            if #available(iOS 27.1, *), chromeModeRaw == DDChromeMode.duoClassic.rawValue {
+                DYClassicVideoPage(item: item, isCurrent: isCurrent && !searchCoversVideo && !filterPresented, insets: insets, resume: resume,
+                    liked: liked, collected: collected, onLike: onLike, onCollect: onCollect,
+                    onDoubleTap: onDoubleTap, onComments: onComments, onAuthor: onAuthor,
+                    onSavePosition: onSavePosition, preloader: preloader, bridge: bridge, onToast: onToast,
+                    onDislike: onDislike, onEnded: onEnded, onShowFollowing: onShowFollowing, onNavigateLeft: onNavigateLeft,
+                    onChannelDrag: onChannelDrag, onChannelDragEnd: onChannelDragEnd)
+            } else {
+                DYUpstreamVideoPage(item: item, isCurrent: isCurrent && !searchCoversVideo && !filterPresented, insets: insets, resume: resume,
+                    liked: liked, collected: collected, onLike: onLike, onCollect: onCollect,
+                    onDoubleTap: onDoubleTap, onComments: onComments, onSearch: onSearch, onAuthor: onAuthor,
+                    onSavePosition: onSavePosition, preloader: preloader, bridge: bridge, onToast: onToast,
+                    onDislike: onDislike, moreExtras: moreExtras, onEnded: onEnded, onBack: onBack ?? standaloneBack)
+            }
+        }
+        .modifier(DYForwardFeedbackPresentation(bottomInset: insets.bottom, isCurrent: isCurrent))
+    }
+}
+
+
+
+
+@MainActor
+final class DYFeedShared: ObservableObject {
+    let bridge = DouyinBridge()
+    let feed = DYFeedModel()
+}
+
+struct DouyinFeedScreen: View {
+    @AppStorage(DDChromeMode.key) private var chromeModeRaw = DDChromeMode.classic.rawValue
+    @StateObject private var shared = DYFeedShared()
+    var body: some View {
+        Group {
+            if #available(iOS 27.1, *), chromeModeRaw == DDChromeMode.duoClassic.rawValue {
+                DYClassicFeedScreen(bridge: shared.bridge, feed: shared.feed)
+            } else {
+                DYUpstreamFeedScreen(bridge: shared.bridge, feed: shared.feed)
+            }
+        }
+        .modifier(DYHashtagFilterPresentation())
+
+        .modifier(DYSharedLinkOpener(bridge: shared.bridge))
+        .background(alignment: .topLeading) {
+            DYDMMonitorHost()
+        }
+        .task { DYLaunchMute.announce(shared.feed) }
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.willEnterForegroundNotification)) { _ in
+            DYLaunchMute.announce(shared.feed)
+        }
+    }
+}
+
+extension DYLaunchMute {
+    static let notice = "已静音播放 · 在菜单里可取消静音"
+
+    @MainActor static func announce(_ feed: DYFeedModel) {
+        guard UserDefaults.standard.bool(forKey: key), UserDefaults.standard.bool(forKey: mutedKey) else { return }
+
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { feed.showToast(notice) }
+    }
+}
+
+extension EnvironmentValues {
+    @Entry var dyStandaloneBack: (() -> Void)? = nil
+    @Entry var dyStandaloneBackIdentifier = "douyin.list.back"
+}
+
+@available(iOS 27.1, *)
+struct DYClassicFeedScreen: DYRecommendFeedHost {
+    init(bridge: DouyinBridge, feed: DYFeedModel) {
+        self.bridge = bridge
+        self.feed = feed
+
+
+        let handoff = feed.handoff()
+        _resume = State(initialValue: handoff?.positions ?? [:])
+        _handoffID = State(initialValue: handoff?.currentID)
+        _currentID = State(initialValue: handoff?.currentID)
+        _scrollID = State(initialValue: handoff?.currentID)
+    }
+    @State private var handoffID: String?
+
+    @AppStorage("douyin_muted_v1") private var muted = false
+    @AppStorage("douyin_bg_play_v1") private var bgPlay = false
+    @AppStorage("douyin_autoplay_v1") private var autoNext = false
+    @AppStorage(DYVideoFit.preferenceKey) private var autoFit = true
+    @Environment(\.appTheme) private var theme
+    @Environment(\.colorScheme) private var scheme
+
+    @ObservedObject var bridge: DouyinBridge
+    @ObservedObject var feed: DYFeedModel
+    @AppStorage(DYHashtagFilter.storageKey) private var blockedHashtags = ""
+    @AppStorage(DYFeedExtras.liveKey) private var feedLiveOn = true
+    @AppStorage(DYFeedExtras.adKey) private var feedAdsOn = true
+    @Environment(\.dyHashtagFilterPresented) private var hashtagFilterPresented
+    @State private var insets = EdgeInsets()
+    @State var preloader = DYPreloader()
+    @State var resume: [String: Double] = [:]
+    @State var currentID: String?
+    @State var scrollID: String?
+    @State var userScrolling = false
+    @State var scrollEndTask: Task<Void, Never>?
+    @State var initialized = false
+    @State var refreshing = false
+    @Environment(\.dyStacksLandscapeComments) private var stacksLandscapeComments
+    @Environment(\.dyDuoLandscapeWindow) private var duoLandscapeWindow
+    @Environment(\.dyHingeClosed) private var hingeClosed
+    @State var showComments = false
+    @State private var captionItem: DYAweme?
+    @State private var web: DYWebTarget?
+
+    @State private var showAppLogin = false
+    @State private var showSettings = false
+    @State private var settingsCoverID = UUID()
+    @State var tab: DYTab = {
+        let e = ProcessInfo.processInfo.environment
+        if e["RETIK_STARTLIVE"] == "1" { return .live }
+        if e["RETIK_STARTFOLLOW"] == "1" { return .follow }
+        return .recommend
+    }()
+    @StateObject private var live = DYLiveModel()
+
+    @State private var liveFromFeed = false
+    @State var searchSession: DYSearchSession?
+    @State private var searchIsSplit = false
+    private var showSearch: Bool { searchSession != nil }
+    @State var lastFeedPull = Date.distantPast
+
+
+
+    @AppStorage(DYMainTab.storageKey) private var mainTabRaw = DYMainTab.home.rawValue
+    private var mainTab: DYMainTab {
+        get { DYMainTab(rawValue: mainTabRaw) ?? .home }
+        nonmutating set { mainTabRaw = newValue.rawValue }
+    }
+    @State private var forwardedChat: DYForwardReceipt?
+    @State private var visibleVideo: DYAweme?
+    @State private var cleanScreen = false
+    private var showMine: Bool {
+        get { mainTab == .mine }
+        nonmutating set { mainTab = newValue ? .mine : .home }
+    }
+    @State private var authorTarget: DYAweme.Author?
+    @State private var authorWorkOpen = false
+
+    @State private var channelFraction: CGFloat = 0
+    @State private var channelNeighbor: DYTab?
+    @State private var channelAuthorEdge = false
+    @State private var channelWidth: CGFloat = 0
+    @State private var channelSettling = false
+    @State private var playbackSuspended = false
+
+    @State private var restoredTabPauseApplied = false
+    @StateObject private var followList = DYPagedModelHolder()
+    @State private var followCurrentID: String?
+    private var showMessages: Bool {
+        get { mainTab == .messages }
+        nonmutating set { mainTab = newValue ? .messages : .home }
+    }
+
+    private var overlayOpen: Bool { hashtagFilterPresented || (showSearch && (!searchIsSplit || searchSession?.presentsVideo == true)) || showMine || showMessages || authorWorkOpen || (authorTarget != nil && !supportsSidePanel) }
+
+    @AppStorage("douyin_playback_rate_v1") private var playbackRate = 1.0
+    @State var noticeUnread = 0
+    @State private var wideToken = UUID()
+    @State private var topChrome = CGRect.zero
+    @State private var pickerBottom: CGFloat = 0
+
+    @State private var duoLandscape = false
+    private var titleCentersOnScreen: Bool { duoLandscape && !sidePanelOpen }
+    @State private var supportsSidePanel = false
+    @State private var measuredSidePanel = false
+    @State private var residentComments = false
+    @State private var bookFoldComments = false
+    private var liveRoomOpen: Bool { tab == .live && live.entered }
+    private var sidePanelOpen: Bool {
+        !showSearch && (residentComments || (supportsSidePanel && (authorTarget != nil || (showComments && !presentsLandscapeComments))))
+    }
+    private var hidesVideoChrome: Bool { (!showSearch && (showComments || residentComments || authorTarget != nil)) || liveRoomOpen }
+    private var innerPortrait: Bool { stacksLandscapeComments && !hingeClosed }
+    private var compactDuoHeader: Bool { hingeClosed || innerPortrait }
+    private var anchorsHeaderToWindow: Bool { horizontalCommentStatus || compactDuoHeader }
+
+    @State private var contentTopInset: CGFloat = 0
+    @State private var compactHeaderInsets = EdgeInsets()
+    private var headerTopInset: CGFloat {
+        max(DYDuoMetrics.windowSafeTop, DYDuoMetrics.isDuoHardware ? 0 : contentTopInset, 8)
+    }
+
+    private var commentAweme: DYAweme? { (tab == .follow ? visibleVideo : (current?.live == nil ? current : nil)) ?? captionItem }
+    private var horizontalCommentStatus: Bool {
+        (bookFoldComments || (duoLandscapeWindow && showComments))
+            && !showSearch && authorTarget == nil && tab != .live && commentAweme != nil
+    }
+
+    private var hidesCommentStatus: Bool {
+        (hingeClosed || stacksLandscapeComments) && showComments && !showSearch
+            && authorTarget == nil && tab != .live && commentAweme != nil
+    }
+
+    private var presentsLandscapeComments: Bool {
+        showComments && !showSearch && authorTarget == nil && tab != .live
+            && DYInlineCommentPlacement.applies(to: commentAweme, enabled: stacksLandscapeComments)
+    }
+
+
+    private func reloadAfterLogin() {
+        live.reset()
+        followList.resetModel(); followCurrentID = nil
+        reloadRecommendationsAfterLogin()
+        if tab == .live { Task { await live.load(bridge, reset: true) } }
+    }
+
+    var body: some View {
+        systemTabs
+        .modifier(DYSearchPresentation(bridge: bridge, session: $searchSession, isSplit: $searchIsSplit,
+                                      onOpen: { showComments = false }))
+        .environment(\.dyOpenLiveRoom, { room in
+            DYSearchSession.transition { searchSession = nil }
+            enterFeedLive(room)
+        })
+        .onChange(of: showComments) { _, shown in
+            if shown { searchSession = nil }
+            else { captionItem = nil }
+        }
+        .background(DouyinBridgeHost(bridge: bridge).frame(width: 1, height: 1).allowsHitTesting(false))
+        .task {
+            guard !initialized else { return }
+            initialized = true
+            #if DEBUG
+            if ProcessInfo.processInfo.environment["RETIK_HASHTAG_FIXTURE"] == "1", !DYOfflineDownloads.shared.isOffline {
+                feed.items = feed.allowedRecommendations(DYFeedModel.hashtagFixtures)
+                currentID = feed.items.first?.id
+                scrollID = currentID
+                return
+            }
+            #endif
+            try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .moviePlayback, options: DYLaunchMute.sessionOptions)
+            try? AVAudioSession.sharedInstance().setActive(true)
+            #if DEBUG
+            if ProcessInfo.processInfo.environment["RETIK_SELFTEST"] == "1" { Task { await DDSelfTest.run(bridge) } }
+            if ProcessInfo.processInfo.environment["RETIK_APITEST"] == "1" { Task { await DDApiProbe.run(bridge) } }
+            if ProcessInfo.processInfo.environment["RETIK_SEARCHCAT"] == "1" { Task { await DDSearchCatProbe.run(bridge) } }
+            if ProcessInfo.processInfo.environment["RETIK_IMREAD"] == "1" { Task { await DDIMReadProbe.run() } }
+            if let t = ProcessInfo.processInfo.environment["RETIK_IMSEND"], !t.isEmpty { Task { await DDIMSendProbe.run(t) } }
+            if let js = ProcessInfo.processInfo.environment["RETIK_CHATJS"], !js.isEmpty { Task { await DDChatJSProbe.run(js) } }
+            if ProcessInfo.processInfo.environment["RETIK_LIVEPROBE"] == "1" { Task { await DDFeatureProbe.run(bridge, live: live) } }
+            #if DEBUG
+            if ProcessInfo.processInfo.environment["RETIK_APISCAN"] == "1" { Task { await DYApiScanner.run(bridge) } }
+            if ProcessInfo.processInfo.environment["RETIK_CPROBE"] == "1" { Task { await DYCommentApiProbe.run(bridge) } }
+            if ProcessInfo.processInfo.environment["RETIK_WEBAPI"] == "1" { Task { await DYWebApiProbe.run(bridge) } }
+            if ProcessInfo.processInfo.environment["RETIK_IMGUP"] == "1" { Task { await DYWebApiProbe.uploadSmoke(bridge) } }
+            if ProcessInfo.processInfo.environment["RETIK_LOGINPROBE"] == "1" { Task { await DYLoginProbe.run(bridge) } }
+            #endif
+            if ProcessInfo.processInfo.environment["RETIK_EXPORTTEST"] == "1" { Task { await DDFeatureProbe.exportHeadProbe(bridge) } }
+
+            if ProcessInfo.processInfo.environment["RETIK_AUTOLIVEROOM"] == "1" {
+                Task { @MainActor in
+                    var waited = 0
+                    while live.rooms.isEmpty, waited < 24 {
+                        try? await Task.sleep(for: .milliseconds(500))
+                        waited += 1
+                    }
+                    try? await Task.sleep(for: .milliseconds(800))
+                    if !live.entered, !live.rooms.isEmpty { live.enterRoom() }
+                }
+            }
+            #endif
+            if tab == .live { return }
+            if DYOfflineDownloads.shared.isOffline {
+                await updateOfflineFeed(true)
+                if feed.offlinePlayback { return }
+            }
+
+            let handedOff = handoffID.map { id in feed.items.contains { $0.id == id } } ?? false
+            if handedOff, let id = handoffID {
+
+                DYLiveModel.log("DDHANDOFF id=\(id.suffix(6)) at=\(String(format: "%.1f", resume[id] ?? 0)) n=\(feed.items.count)")
+                currentID = id
+                scrollID = id
+            } else {
+                if let restored = feed.restoreForLaunch() {
+                    resume = restored.positions
+                    currentID = restored.currentID
+                    scrollID = currentID
+                }
+
+                if currentIndex != nil { feed.remix(after: currentIndex, keepAll: true) }
+                await feed.loadMore(bridge)
+                if currentID == nil { currentID = feed.items.first?.id }
+                focusCurrent()
+            }
+            #if DEBUG
+
+            if !handedOff, let id = ProcessInfo.processInfo.environment["RETIK_VIDEO_ID"],
+               let item = try? await bridge.awemeDetail(id) {
+
+                if let u = item.play.flatMap(URL.init(string:)) { DYStreamStore.shared.register(item, remote: u) }
+                feed.items = [item]; currentID = item.id; scrollID = item.id
+                focusCurrent()
+            }
+            let env0 = ProcessInfo.processInfo.environment
+            if let d = env0["RETIK_LIVEDELAY"], let sec = Double(d) {
+                DispatchQueue.main.asyncAfter(deadline: .now() + sec) { tab = .live }
+            }
+            let env = ProcessInfo.processInfo.environment
+            if let o = env["RETIK_OPEN"] {
+                try? await Task.sleep(nanoseconds: 2_000_000_000)
+                switch o {
+                case "search": openSearch()
+                case "mine": showMine = true
+                case "follow": tab = .follow
+                case "author": authorTarget = current?.author
+                case "comments": showComments = true
+                case "messages": showMessages = true
+                case "login": web = DYWebTarget(url: URL(string: "https://www.douyin.com/?recommend=1")!)
+                case "qr": Task { await bridge.debugQRLogin() }
+                case "export": Task { await bridge.debugExportCookies() }
+                case "import": Task { await bridge.debugImportCookies() }
+                default: break
+                }
+            }
+            if env["WUWEI_DEBUG_DOUYIN_ADVANCE"] == "1" {
+                try? await Task.sleep(nanoseconds: 6_000_000_000)
+                if feed.items.count > 1 { withAnimation { currentID = feed.items[1].id } }
+            }
+            if env["WUWEI_DEBUG_DOUYIN_LIVE"] == "1" { tab = .live }
+            if env["WUWEI_DEBUG_DOUYIN_COMMENTS"] == "1" {
+                try? await Task.sleep(nanoseconds: 2_000_000_000)
+                showComments = true
+            }
+            #endif
+        }
+        .task(id: currentID) {
+
+            guard !feed.offlinePlayback, let id = currentID, feed.items.contains(where: { $0.id == id && $0.publishedAt == nil }),
+                  let detail = try? await bridge.awemeDetail(id), !Task.isCancelled,
+                  let index = feed.items.firstIndex(where: { $0.id == id }) else { return }
+            feed.items[index].publishedAt = detail.publishedAt
+            feed.items[index].aiDeclaration = detail.aiDeclaration
+            saveSession()
+        }
+        .onChange(of: currentID) { old, new in
+
+
+            if new == nil, let old, feed.items.contains(where: { $0.id == old }) { currentID = old; return }
+
+            let wait = DYPagingDelegate.settleEndsAt - CACurrentMediaTime()
+            if wait > 0 {
+                Task { @MainActor in
+                    try? await Task.sleep(nanoseconds: UInt64((wait + 0.02) * 1_000_000_000))
+                    if currentID == new { scrollID = new }
+                }
+            } else { scrollID = new }
+
+            let t0 = CACurrentMediaTime()
+            DYSwipeProbe.mark("curID(\(new?.suffix(4) ?? "-"))")
+            focusCurrent()
+            let t1 = CACurrentMediaTime()
+            saveSession()
+            let t2 = CACurrentMediaTime()
+            reportWatch(old: old, new: new)
+            let t3 = CACurrentMediaTime()
+            if t3 - t0 > 0.016 {
+                DYLiveModel.log("DDSWIPECOST focus=\(Int((t1-t0)*1000))ms save=\(Int((t2-t1)*1000))ms watch=\(Int((t3-t2)*1000))ms n=\(feed.items.count)")
+            }
+        }
+
+        .onReceive(bridge.$signReady) { ok in if ok { refillIfStuck(reason: "sign") } }
+        .onReceive(Timer.publish(every: 2, on: .main, in: .common).autoconnect()) { _ in refillIfStuck(reason: "timer") }
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.willResignActiveNotification)) { _ in
+            saveSession()
+        }
+        .onReceive(Timer.publish(every: 5, on: .main, in: .common).autoconnect()) { _ in
+            if DDPlayback.shared.appIsActive { saveSession() }
+        }
+        .onChange(of: feed.items.map(\.id)) { _, _ in feedGrew() }
+        .onReceive(DYOfflineDownloads.shared.$isOffline.removeDuplicates()) { offline in
+            Task { await updateOfflineFeed(offline) }
+        }
+        .onReceive(DYOfflineDownloads.shared.$storageRevision) { _ in
+            Task { await refreshOfflineQueueIfNeeded() }
+        }
+        .modifier(DYOfflineAutomaticDownload(ready: initialized && !feed.items.isEmpty && !feed.offlinePlayback) { try await offlineCandidates($0) })
+        .task(id: blockedHashtags + (feedLiveOn ? "|live" : "|nolive") + (feedAdsOn ? "|ad" : "|noad")) { await applyHashtagFilter() }
+        .onDisappear {
+            live.stop()
+            preloader.clear()
+            DDPlayback.shared.endSettingsCover(settingsCoverID)
+        }
+        .environment(\.dyOpenSettings, { showSettings = true })
+        .sheet(isPresented: $showSettings, onDismiss: {
+            DDPlayback.shared.endSettingsCover(settingsCoverID)
+            if feed.offlinePlayback { Task { await updateOfflineFeed(true, refresh: true) } }
+        }) {
+            DYSettingsScreen(onCacheCleared: { focusCurrent() },
+                             offlineCandidateSource: { try await offlineCandidates($0) },
+                             offlineInteractionBridge: bridge)
+                .onAppear { DDPlayback.shared.beginSettingsCover(settingsCoverID) }
+        }
+        .fullScreenCover(item: $web, onDismiss: {
+
+            reloadAfterLogin()
+        }) { t in
+            DouyinWebScreen(start: t.url)
+        }
+        .sheet(isPresented: $showAppLogin, onDismiss: { reloadAfterLogin() }) { DYAppLoginScreen() }
+        .modifier(DYSessionLostAlert { showAppLogin = true })
+        .onChange(of: bridge.followSession) { _, _ in
+            followList.resetModel()
+            followCurrentID = nil
+        }
+        .task { await refreshNoticeUnread() }
+        .task {
+            #if DEBUG
+
+            if ProcessInfo.processInfo.environment["RETIK_MSGTEST"] == "1" {
+                try? await Task.sleep(for: .seconds(8))
+                showMessages = true
+                DYLiveModel.log("DDMSGTEST auto-open messages")
+            }
+            #endif
+        }
+        .task {
+
+            guard tab != .live else { return }
+            do { try await Task.sleep(for: .seconds(2)) } catch { return }
+            guard live.rooms.isEmpty, !Task.isCancelled else { return }
+            await live.load(bridge, reset: true)
+        }
+        .onChange(of: showMessages) { _, open in
+            if open { DYMessageOpenProbe.tapped() }
+            if !open { Task { await refreshNoticeUnread() } }
+        }
+        .modifier(DYDMBannerModifier(messagesVisible: showMessages, openMessages: { showMessages = true }))
+
+        .modifier(DDReleaseNotesModifier())
+    }
+
+    private var systemTabs: some View {
+        TabView(selection: Binding(get: { mainTab }, set: { mainTab = $0 })) {
+            Tab("我的", systemImage: "person.crop.circle", value: DYMainTab.mine) {
+                DYMineScreen(bridge: bridge,
+                             onLogin: { reloadAfterLogin() },
+                             onAuthor: { item in
+                                 mainTab = .home
+                                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { authorTarget = item.author }
+                             },
+                             onMessages: { mainTab = .messages })
+                    .tint(nil)
+            }
+            Tab("消息", systemImage: "bubble.left.and.bubble.right", value: DYMainTab.messages) {
+                DYMessagesScreen(bridge: bridge, onMine: { mainTab = .mine }, onWeb: { url in
+                    mainTab = .home
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { web = DYWebTarget(url: url) }
+                }, forwardedShare: forwardedChat)
+                .tint(nil)
+            }
+            .badge(noticeUnread)
+            Tab("首页", systemImage: "house", value: DYMainTab.home) {
+                NavigationStack {
+                    layoutRoot
+                        .background { DYHomeReselectionGuard(onDoubleTap: { tapChannel(.recommend) }).allowsHitTesting(false) }
+                        .ignoresSafeArea(.container, edges: presentsLandscapeComments ? [.top, .horizontal]
+                                         : hidesCommentStatus ? .horizontal : [])
+                        .coordinateSpace(.named("retik.feed"))
+                        .environment(\.duoSystemBars, true)
+                        .environment(\.duoInlineVideoNavigation, sidePanelOpen || hidesCommentStatus)
+                        .environment(\.duoVisibleVideo, $visibleVideo)
+                        .environment(\.duoCleanScreen, cleanScreen)
+                        .overlayPreferenceValue(DYActiveVideoActionsKey.self) { actions in
+                            DYNativeVideoActions(actions: hidesVideoChrome ? nil : actions,
+                                                 isClean: cleanScreen,
+                                                 onToggleClean: { cleanScreen.toggle() },
+                                                 inlineTopInset: headerTopInset)
+                                .id(horizontalCommentStatus || hidesCommentStatus)
+                        }
+
+
+                        .toolbarVisibility(liveRoomOpen || !DYDuoMetrics.isDuoHardware ? .hidden : .visible, for: .navigationBar)
+                        .toolbarBackgroundVisibility(.hidden, for: .navigationBar, .bottomBar)
+                        .toolbarColorScheme(.dark, for: .navigationBar, .bottomBar)
+                        .toolbarMinimizationBehavior(.never, for: .navigationBar)
+                        .scrollEdgeEffectHidden(true, for: .all)
+
+
+
+                        .modifier(DYSystemTabBar(hidden: hidesVideoChrome || cleanScreen))
+                        .modifier(DYCommentBarPolicy(hidesStatus: hidesCommentStatus,
+                                                     usesHorizontalStatus: horizontalCommentStatus))
+                }
+                .tint(nil)
+            }
+        }
+        .environment(\.dyForwardOpenChat, { receipt in
+            forwardedChat = receipt
+            mainTab = .messages
+        })
+
+
+        .tint(theme.accent.color(for: scheme))
+        .toolbarColorScheme(mainTab == .home ? .dark : nil, for: .tabBar)
+
+        .dyCommentStatusVisibility(hidden: mainTab == .home && hidesCommentStatus)
+        .onChange(of: mainTab) { old, selected in
+            saveSession()
+            if selected != .home { DDPlayback.shared.pauseAll(reason: .cover) }
+            else if old != .home { DDPlayback.shared.releaseCover() }
+        }
+        .task {
+
+            if mainTab != .home, !restoredTabPauseApplied {
+                restoredTabPauseApplied = true
+                DDPlayback.shared.pauseAll(reason: .cover)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var layoutRoot: some View {
+        GeometryReader { geo in
+            let wide = DYFeedOrientation.playAreaIsWide(geo)
+            flatArrangement(geo)
+                .onAppear { feed.screenWide = wide }
+                .onChange(of: geo.safeAreaInsets, initial: true) { _, value in
+                    insets = value
+                    if !showComments { compactHeaderInsets = value }
+                }
+                .onGeometryChange(for: CGFloat.self) { proxy in
+                    max(proxy.frame(in: .global).minY, proxy.safeAreaInsets.top)
+                } action: { contentTopInset = $0 }
+                .onGeometryChange(for: Bool.self) { proxy in
+                    proxy.size.width >= DYDuoMetrics.legacyWideMin || (DYDuoMetrics.foldIsActive(proxy) && proxy.size.width > proxy.size.height)
+                } action: { measuredSidePanel = $0 }
+
+
+
+                .onChange(of: measuredSidePanel, initial: true) { _, measured in
+                    if !authorWorkOpen { supportsSidePanel = measured }
+                }
+                .onChange(of: authorWorkOpen) { _, open in
+                    if !open { supportsSidePanel = measuredSidePanel }
+                }
+                .onGeometryChange(for: Bool.self) { proxy in
+                    DYDuoMetrics.isDuoHardware && !DYDuoMetrics.foldIsActive(proxy) && proxy.size.width > proxy.size.height
+                } action: { duoLandscape = $0 }
+                .onChange(of: wide) { _, w in
+
+                    let token = UUID(); wideToken = token
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
+                        guard wideToken == token, feed.screenWide != w else { return }
+                        feed.screenWide = w
+                        remixUpcoming()
+                    }
+                }
+        }
+        .environment(\.dyExpandedCaptionID, captionItem == nil ? nil : commentAweme?.id)
+        .environment(\.dyExpandVideoCaption, { item in
+            authorTarget = nil
+            captionItem = item
+            showComments = true
+        })
+    }
+
+
+
+
+    private func flatArrangement(_ geo: GeometryProxy) -> some View {
+
+        DYCommentStage(geo: geo, bridge: bridge, aweme: commentAweme, showComments: $showComments,
+                       showSearch: showSearch, isLive: tab == .live,
+                       stacksLandscapeComments: stacksLandscapeComments,
+                       hidesCommentStatus: hidesCommentStatus, horizontalCommentStatus: horizontalCommentStatus,
+                       showsCaption: captionItem != nil,
+                       authorPane: (id: authorTarget?.id, workOpen: authorWorkOpen, supportsSidePanel: supportsSidePanel),
+                       onPage: tab == .recommend ? { pageBy($0) } : nil,
+                       onLiveTap: tab == .recommend ? current?.live.map { l in { enterFeedLive(l.room) } } : nil,
+                       feed: { feedArea },
+                       author: {
+                           if let author = authorTarget {
+                               DYAuthorScreen(bridge: bridge, author: author,
+                                              onWeb: { web = DYWebTarget(url: $0) },
+                                              onClose: { withAnimation(.snappy) { authorTarget = nil } },
+                                              onWorkPresentationChange: { authorWorkOpen = $0 })
+                                   .id(author.id)
+                           }
+                       },
+                       onLayout: { resident, bookFold in
+                           residentComments = resident
+                           bookFoldComments = bookFold
+                       })
+    }
+
+
+
+    private func tapChannel(_ target: DYTab) {
+        guard !channelSettling else { return }
+        tapChannel(target, switchTab: selectTab)
+    }
+
+    private func selectTab(_ target: DYTab) {
+        DYLiveModel.log("DDTAB select target=\(target) from=\(tab) screen=classic settling=\(channelSettling) width=\(Int(channelWidth))")
+        guard tab != target, !channelSettling else { return }
+        showComments = false
+        authorTarget = nil
+        guard channelWidth > 1 else {
+            tab = target
+            return
+        }
+        channelNeighbor = target
+        commitChannelDrag(to: target, duration: 0.28)
+    }
+
+    private var shownChannels: [DYTab] {
+        if let channelNeighbor, channelNeighbor != tab { return [tab, channelNeighbor] }
+        return [tab]
+    }
+
+    private func channelOffset(_ channel: DYTab, width: CGFloat) -> CGFloat {
+        let tabs = DYClassicChannelDrag.order
+        guard let settled = tabs.firstIndex(of: tab), let index = tabs.firstIndex(of: channel) else { return 0 }
+        return channelFraction * width + CGFloat(index - settled) * width
+    }
+
+    private func applyChannelDrag(translation: CGFloat, width: CGFloat) {
+        guard !channelSettling else { return }
+        let width = width > 1 ? width : channelWidth
+        guard width > 1 else { return }
+        let drag = DYClassicChannelDrag.update(tab: tab, translation: translation, width: width)
+        channelFraction = drag.fraction
+        channelNeighbor = drag.neighbor
+        channelAuthorEdge = drag.authorEdge
+    }
+
+    private func endChannelDrag(translation: CGFloat, predicted: CGFloat, width: CGFloat, cancelled: Bool) {
+        guard !channelSettling else { return }
+        let width = width > 1 ? width : channelWidth
+        if DYClassicChannelDrag.opensAuthor(authorEdge: channelAuthorEdge, translation: translation,
+                                            predicted: predicted, width: width, cancelled: cancelled) {
+            cancelChannelDrag()
+            openCurrentAuthor()
+            return
+        }
+        if !cancelled, let dest = channelNeighbor, width > 1,
+           DYClassicChannelDrag.commits(translation: translation, predicted: predicted, width: width) {
+            commitChannelDrag(to: dest)
+        } else {
+            cancelChannelDrag()
+        }
+    }
+
+    private func openCurrentAuthor() {
+        guard tab == .recommend, let author = current?.author else { return }
+        showComments = false
+        authorTarget = author
+    }
+
+    private func commitChannelDrag(to dest: DYTab, duration: TimeInterval = 0.22) {
+        guard !channelSettling, dest != tab else { cancelChannelDrag(); return }
+        let tabs = DYClassicChannelDrag.order
+        let forward = (tabs.firstIndex(of: dest) ?? 0) > (tabs.firstIndex(of: tab) ?? 0)
+        channelSettling = true
+        withAnimation(.easeOut(duration: duration)) { channelFraction = forward ? -1 : 1 }
+        let wait = UInt64(duration * 1000) + 30
+        Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(wait))
+            finishChannel(at: dest)
+        }
+    }
+
+    private func cancelChannelDrag() {
+        guard channelFraction != 0 || channelNeighbor != nil else { return }
+        channelSettling = true
+        withAnimation(.easeOut(duration: 0.22)) { channelFraction = 0 }
+        Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(230))
+            var transaction = Transaction()
+            transaction.disablesAnimations = true
+            withTransaction(transaction) {
+                channelFraction = 0
+                channelNeighbor = nil
+                channelAuthorEdge = false
+                channelSettling = false
+            }
+        }
+    }
+
+    private func finishChannel(at target: DYTab) {
+        playbackSuspended = true
+        Task { @MainActor in
+            var transaction = Transaction()
+            transaction.disablesAnimations = true
+            withTransaction(transaction) {
+                tab = target
+                channelFraction = 0
+                channelNeighbor = nil
+                channelAuthorEdge = false
+                channelSettling = false
+            }
+            playbackSuspended = false
+        }
+    }
+
+    @ViewBuilder
+    private var feedArea: some View {
+        ZStack(alignment: .top) {
+            GeometryReader { geo in
+                let width = geo.size.width
+                ZStack(alignment: .topLeading) {
+                    ForEach(shownChannels, id: \.self) { channel in
+                        channelPage(channel)
+                            .frame(width: width, height: geo.size.height)
+                            .offset(x: channelOffset(channel, width: width))
+                            .allowsHitTesting(channel == tab && !channelSettling)
+                    }
+                }
+                .frame(width: width, height: geo.size.height, alignment: .topLeading)
+                .clipped()
+            }
+            .onGeometryChange(for: CGFloat.self) { proxy in
+                proxy.size.width
+            } action: { width in
+                if width > 1 { channelWidth = width }
+            }
+            if let t = feed.toast {
+                Text(t).font(.footnote.weight(.medium)).foregroundStyle(.white)
+                    .padding(.horizontal, 14).padding(.vertical, 8)
+                    .background(Capsule().fill(.black.opacity(0.62)))
+                    .frame(maxHeight: .infinity, alignment: .center)
+                    .transition(.opacity)
+                    .allowsHitTesting(false)
+                    .accessibilityIdentifier("douyin.toast")
+            }
+            #if DEBUG
+
+            Text(currentID ?? "-").font(.caption2).opacity(0.01)
+                .accessibilityIdentifier("douyin.currentID")
+                .allowsHitTesting(false)
+            Text(String(format: "%g", playbackRate)).font(.caption2).opacity(0.01)
+                .accessibilityIdentifier("douyin.rate")
+                .allowsHitTesting(false)
+            DYRefreshProbeAnchor()
+            #endif
+        }
+        .environment(\.dyDanmakuPickerBottom, pickerBottom > 0 ? pickerBottom : nil)
+        .overlay(alignment: .top) {
+            GeometryReader { header in
+                let headerInsets = compactDuoHeader && showComments ? compactHeaderInsets : insets
+
+                ZStack {
+                    HStack {
+                        DYVideoMoreMenu(extras: AnyView(moreExtrasMenu))
+                        Spacer(minLength: 0)
+                        if !innerPortrait { headerUtilities }
+                    }
+                    if innerPortrait {
+
+                        HStack(spacing: 8) {
+                            Color.clear.frame(width: 92, height: 1).accessibilityHidden(true)
+                            topBar
+                            headerUtilities
+                        }
+                    } else {
+                        topBar.offset(x: titleCentersOnScreen ? (headerInsets.trailing - headerInsets.leading) / 2 : 0)
+                    }
+                }
+                .buttonStyle(.plain)
+                .foregroundStyle(.white)
+                .padding(.leading, 8 + (sidePanelOpen && !compactDuoHeader ? 0 : headerInsets.leading))
+                .padding(.trailing, 8 + (sidePanelOpen && !compactDuoHeader ? 0 : max(headerInsets.trailing,
+                    hingeClosed && !showComments ? DYDuoMetrics.trailingOcclusionInset(header,
+                        pane: CGRect(x: 0, y: 0, width: header.size.width, height: 96)) : 0)))
+
+                .padding(.top, anchorsHeaderToWindow ? 8 : headerTopInset)
+                .background {
+                    LinearGradient(colors: [.black.opacity(0.42), .clear], startPoint: .top, endPoint: .bottom)
+                        .ignoresSafeArea(edges: .top).allowsHitTesting(false)
+                }
+                .offset(y: anchorsHeaderToWindow ? -header.frame(in: .global).minY : 0)
+                .accessibilityElement(children: .contain)
+                .accessibilityIdentifier("douyin.feed.header")
+                .opacity(cleanScreen || liveRoomOpen || presentsLandscapeComments ? 0 : 1)
+                .allowsHitTesting(!cleanScreen && !liveRoomOpen && !(compactDuoHeader && showComments))
+                .accessibilityHidden(cleanScreen || liveRoomOpen || presentsLandscapeComments)
+            }
+            .ignoresSafeArea(.container, edges: anchorsHeaderToWindow ? .top : [])
+        }
+
+
+        .ignoresSafeArea(.container)
+        .onChange(of: tab) { _, t in
+            if t == .recommend { focusCurrent() } else { preloader.clear() }
+            if t != .live { live.stop() }
+        }
+        .onChange(of: live.entered) { _, entered in
+            guard !entered, liveFromFeed else { return }
+            liveFromFeed = false
+            DYLiveModel.log("DDFEEDLIVE back to recommend")
+            if tab == .live { selectTab(.recommend) }
+        }
+        .onChange(of: tab) { _, t in if t != .live { liveFromFeed = false } }
+        .navigationDestination(item: Binding(get: { supportsSidePanel ? nil : authorTarget }, set: { if !supportsSidePanel { authorTarget = $0 } })) { a in
+            DYAuthorScreen(bridge: bridge, author: a, onWeb: { u in web = DYWebTarget(url: u) },
+                           onWorkPresentationChange: { authorWorkOpen = $0 })
+                .navigationBarBackButtonHidden()
+        }
+
+    }
+
+    private var headerSearch: some View {
+        Button {
+            openSearch()
+        } label: {
+            Image(systemName: "magnifyingglass")
+                .font(.title2)
+                .frame(width: 44, height: 44)
+                .contentShape(Rectangle())
+        }
+        .accessibilityLabel("搜索")
+        .accessibilityIdentifier("douyin.search")
+        .accessibilityValue(showSearch ? "已打开" : "未打开")
+        .opacity(showSearch && searchIsSplit ? 0 : 1)
+        .allowsHitTesting(!(showSearch && searchIsSplit))
+        .accessibilityHidden(showSearch && searchIsSplit)
+    }
+
+    private var topBar: some View {
+        DYChannelPicker(selection: tab, channels: DYClassicChannelDrag.order, refreshing: refreshing,
+                        foreground: .white, unreadCount: noticeUnread,
+                        onMessages: { showMessages = true }, onSelect: tapChannel)
+            .onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).maxY } action: { pickerBottom = $0 }
+            .onGeometryChange(for: CGRect.self) { $0.frame(in: .named("retik.feed")) } action: { topChrome = $0 }
+            .themeShadow(.mediaLabel)
+    }
+
+    private var headerUtilities: some View {
+        HStack(spacing: 16) {
+            headerSearch
+            DYTopProfileButton(avatar: nil) { showMine = true }
+        }
+    }
+
+    @ViewBuilder
+    private func channelPage(_ channel: DYTab) -> some View {
+        let audible = channel == tab && !playbackSuspended
+        let interactive = channel == tab
+        switch channel {
+        case .live:
+            DYLiveFeed(bridge: bridge, model: live, onWeb: { u in web = DYWebTarget(url: u) },
+                       active: audible && web == nil && !overlayOpen,
+                       topChrome: topChrome, screenInsets: insets,
+                       onChannelDrag: interactive ? { dx, width in applyChannelDrag(translation: dx, width: width) } : nil,
+                       onChannelDragEnd: interactive ? { dx, predicted, width, cancelled in
+                           endChannelDrag(translation: dx, predicted: predicted, width: width, cancelled: cancelled)
+                       } : nil)
+        case .follow:
+            DYFollowFeed(bridge: bridge, insets: insets, active: audible && web == nil && !overlayOpen,
+                         onAuthor: { a in authorTarget = a.author },
+                         onLogin: { showAppLogin = true },
+                         onToast: { showToast($0) },
+                         onComments: { item in
+                             visibleVideo = item
+                             authorTarget = nil
+                             showComments = true
+                         },
+                         onShowRecommendations: { selectTab(.recommend) },
+                         retainedList: followList,
+                         preservedSelection: $followCurrentID,
+                         onChannelDrag: interactive ? { dx, width in applyChannelDrag(translation: dx, width: width) } : nil,
+                         onChannelDragEnd: interactive ? { dx, predicted, width, cancelled in
+                             endChannelDrag(translation: dx, predicted: predicted, width: width, cancelled: cancelled)
+                         } : nil)
+        case .recommend:
+            recommendArea(audible: audible, interactive: interactive)
+        }
+    }
+
+    @ViewBuilder
+    private func recommendArea(audible: Bool, interactive: Bool) -> some View {
+        ZStack(alignment: .topLeading) {
+            if feed.items.isEmpty {
+                VStack(spacing: WuWeiDesign.Spacing.md) {
+                    if let e = feed.error {
+                        Text(e).font(.footnote).multilineTextAlignment(.center)
+                            .foregroundStyle(Color.secondary)
+                        HStack {
+                            Button("重试") { Task { await feed.loadMore(bridge); currentID = feed.items.first?.id } }
+                                .buttonStyle(.borderedProminent)
+                            Button("打开网页版") { web = DYWebTarget(url: DouyinWeb.home) }
+                                .buttonStyle(.bordered)
+                        }
+                    } else {
+                        ProgressView().tint(.primary)
+                        Text(bridge.ready ? "加载推荐…" : "连接抖音…").font(.footnote)
+                            .foregroundStyle(Color.secondary)
+                    }
+                    DYHashtagFilterButton(tags: []).buttonStyle(.bordered)
+                }
+                .padding()
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+
+                DYFeedPager(items: feed.items, currentID: $currentID, scrollID: $scrollID,
+                            userScrolling: $userScrolling, scrollEndTask: $scrollEndTask,
+                            pageAxes: [.horizontal, .vertical]) { item, isCurrentItem in
+                    if let live = item.live {
+                        DYFeedLivePage(item: item, live: live,
+                                       isCurrent: audible && isCurrentItem && web == nil && !overlayOpen && !showSettings,
+                                       insets: insets, onEnter: { enterFeedLive($0) })
+                    } else {
+                        page(for: item, isCurrentItem: isCurrentItem, audible: audible, interactive: interactive)
+                    }
+                }
+            }
+        }
+    }
+
+
+    private func enterFeedLive(_ room: DYLiveRoom) {
+        liveFromFeed = true
+        selectTab(.live)
+        live.open(room)
+    }
+
+
+    private func page(for item: DYAweme, isCurrentItem: Bool, audible: Bool, interactive: Bool) -> some View {
+        let active = audible && isCurrentItem && web == nil && !overlayOpen && !showSettings
+        return DYVideoPage(item: item,
+                           isCurrent: active,
+                           insets: insets,
+                           resume: resume[item.id],
+                           liked: feed.liked.contains(item.id),
+                           collected: feed.collected.contains(item.id),
+                           onLike: { toggleLike(item.id, force: nil) },
+                           onCollect: { toggleCollect(item.id) },
+                           onDoubleTap: { toggleLike(item.id, force: true) },
+                           onComments: { authorTarget = nil; showComments.toggle() },
+                           onAuthor: { showComments = false; authorTarget = item.author },
+                           onSavePosition: { resume[item.id] = $0; saveSession() },
+                           preloader: preloader,
+                           bridge: bridge,
+                           onToast: { showToast($0) },
+                           onDislike: { dislike(item.id) },
+                           onEnded: { playNext(after: item.id) },
+                           onShowFollowing: interactive ? nil : { selectTab(.follow) },
+                           onChannelDrag: interactive ? { dx, width in applyChannelDrag(translation: dx, width: width) } : nil,
+                           onChannelDragEnd: interactive ? { dx, predicted, width, cancelled in
+                               endChannelDrag(translation: dx, predicted: predicted, width: width, cancelled: cancelled)
+                           } : nil)
+            .environment(\.dyOfflineVideoPlayback, offlinePlaybackContext(for: item))
+    }
+
+
+    @ViewBuilder
+    private var moreExtrasMenu: some View {
+        Section {
+            if DYVideoFit.showsLabeledControl(on: .classicMore) {
+                Toggle(isOn: $autoFit) {
+                    Label(DYVideoFit.title, systemImage: "arrow.up.left.and.arrow.down.right")
+                }
+                .accessibilityIdentifier(DYVideoFit.moreIdentifier)
+            }
+            Toggle(isOn: $muted) { Label("静音", systemImage: "speaker.slash") }
+                .accessibilityIdentifier("douyin.quick.muted")
+            Toggle(isOn: $bgPlay) { Label("听书模式（后台播放）", systemImage: "headphones") }
+                .accessibilityIdentifier("douyin.quick.bgplay")
+            Toggle(isOn: $autoNext) { Label("自动连播", systemImage: "play.square.stack") }
+                .accessibilityIdentifier("douyin.quick.autonext")
+        }
+        Section { DYSettingsButton() }
+    }
+
+}
+
+private extension Double {
+    func clamped(_ lo: Double, _ hi: Double) -> Double { Swift.min(Swift.max(self, lo), hi) }
+}
+
+struct DYUpstreamVideoPage: View {
+    @Environment(\.dyStandaloneBackIdentifier) private var backIdentifier
+    @Environment(\.dyOfflineVideoPlayback) private var offlinePlayback
+    private var usesOfflineFile: Bool { offlinePlayback?.inLibrary == true }
+    @Environment(\.horizontalSizeClass) private var hSize
+    private var railWidth: CGFloat { hSize == .compact ? 50 : 54 }
+    private var actionColumnWidth: CGFloat { 54 }
+    private var chromeSidePadding: CGFloat { 12 }
+
+
+    private var systemColumnInset: CGFloat {
+        let windowInset = DYDuoMetrics.windowRightInset
+        return max(insets.trailing, windowInset)
+    }
+    @Environment(\.dyCommentsOpen) private var commentsOpen
+    @Environment(\.appTheme) private var theme
+    @Environment(\.colorScheme) private var scheme
+    let item: DYAweme
+    let isCurrent: Bool
+    let insets: EdgeInsets
+    let resume: Double?
+    let liked: Bool
+    let collected: Bool
+    let onLike: () -> Void
+    let onCollect: () -> Void
+    let onDoubleTap: () -> Void
+    let onComments: () -> Void
+    let onSearch: () -> Void
+    let onAuthor: () -> Void
+    let onSavePosition: (Double) -> Void
+    let preloader: DYPreloader
+    let bridge: DouyinBridge?
+    let onToast: ((String) -> Void)?
+
+    let onDislike: (() -> Void)?
+
+    var moreExtras: AnyView = AnyView(EmptyView())
+
+    var onEnded: (() -> Void)? = nil
+    var onBack: (() -> Void)? = nil
+    @AppStorage("douyin_autoplay_v1") private var autoNext = false
+    @AppStorage("douyin_muted_v1") private var muted = false
+    @AppStorage("douyin_bg_play_v1") private var bgPlay = false
+    @State private var heart = false
+    @State private var shareCoversOfflineVideo = false
+    @State private var saving = false
+    @FocusState private var danmakuFocused: Bool
+    @StateObject private var dm = DYDanmakuModel()
+    @AppStorage(DYVideoFit.preferenceKey) private var autoFit = true
+    @AppStorage("douyin_danmaku_v1") private var danmakuOn = true
+    @AppStorage("douyin_playback_rate_v1") private var playbackRate = 1.0
+    @AppStorage(DDChromeMode.key) private var chromeModeRaw = DDChromeMode.classic.rawValue
+    private var chromeMode: DDChromeMode { DDChromeMode(rawValue: chromeModeRaw) ?? .classic }
+    @ObservedObject private var peek = DDPeekInfo.shared
+
+    @StateObject private var boost = DYBoostControl()
+
+    init(item: DYAweme, isCurrent: Bool, insets: EdgeInsets, resume: Double?, liked: Bool, collected: Bool,
+         onLike: @escaping () -> Void, onCollect: @escaping () -> Void, onDoubleTap: @escaping () -> Void,
+         onComments: @escaping () -> Void, onSearch: @escaping () -> Void, onAuthor: @escaping () -> Void, onSavePosition: @escaping (Double) -> Void,
+         preloader: DYPreloader, bridge: DouyinBridge? = nil, onToast: ((String) -> Void)? = nil,
+         onDislike: (() -> Void)? = nil, moreExtras: AnyView = AnyView(EmptyView()),
+         onEnded: (() -> Void)? = nil, onBack: (() -> Void)? = nil) {
+        self.item = item; self.isCurrent = isCurrent; self.insets = insets; self.resume = resume
+        self.liked = liked; self.collected = collected
+        self.onLike = onLike; self.onCollect = onCollect; self.onDoubleTap = onDoubleTap
+        self.onComments = onComments; self.onSearch = onSearch; self.onAuthor = onAuthor; self.onSavePosition = onSavePosition
+        self.preloader = preloader; self.bridge = bridge; self.onToast = onToast
+        self.onDislike = onDislike
+        self.moreExtras = moreExtras
+        self.onEnded = onEnded
+        self.onBack = onBack
+    }
+
+    var body: some View {
+        let fg = theme.media.onMedia.color(for: scheme)
+        ZStack(alignment: .bottomLeading) {
+            if item.images.isEmpty,
+               let source = usesOfflineFile ? offlinePlayback?.localURL() : item.play.flatMap(URL.init(string:)) {
+
+
+
+
+                let url = usesOfflineFile ? source : (DYVideoCache.localURL(item.id) ?? source)
+
+                PlayerPage.external(id: item.id, title: item.desc, url: url, durationSec: item.duration,
+                                    isActive: isCurrent && !shareCoversOfflineVideo, topInset: insets.top, bottomInset: insets.bottom,
+                                    resumePosition: resume, compactChrome: true,
+                                    preparedPlayer: usesOfflineFile ? nil : { preloader.take(item.id) },
+                                    returnPlayer: usesOfflineFile ? nil : { preloader.giveBack(item.id, $0) },
+                                    onEnded: autoNext ? onEnded : nil,
+                                    onDoubleTap: {
+                                        onDoubleTap()
+                                        heart = true
+                                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.7) { heart = false }
+                                    },
+                                    onSavePosition: onSavePosition, onClose: {}, fillWidth: autoFit,
+                                    onFillWidthChange: { autoFit = $0 },
+                                    danmaku: danmakuOn ? dm.items : [],
+                                    altURL: usesOfflineFile ? nil : source,
+                                    quality: item.q,
+                                    fastURL: usesOfflineFile ? nil : item.playFast.flatMap(URL.init(string:)),
+                                    posterURL: usesOfflineFile ? nil : item.cover.flatMap(URL.init(string:)),
+                                    videoAspect: item.height > 0 ? item.width / item.height : 0,
+                                    headEndSeconds: nil,
+                                    continuationURL: nil,
+                                    boost: boost)
+            } else if usesOfflineFile {
+                ContentUnavailableView("这个离线视频已移除", systemImage: "airplane")
+            } else {
+
+                DYImageGallery(images: item.images,
+                               musicURL: item.musicURL.flatMap(URL.init(string:)),
+                               isActive: isCurrent,
+                               muted: muted,
+                               onDoubleTap: {
+                                   onDoubleTap()
+                                   heart = true
+                                   DispatchQueue.main.asyncAfter(deadline: .now() + 0.7) { heart = false }
+                               })
+            }
+
+            if heart {
+                Image(systemName: "heart.fill")
+                    .font(.system(size: theme.typography.pointSize(.splash)))
+                    .scaleEffect(1.7)
+                    .foregroundStyle(theme.status.danger.color(for: scheme))
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .transition(.scale.combined(with: .opacity))
+                    .allowsHitTesting(false)
+            }
+
+            if commentsOpen {
+
+            } else if chromeMode.usesRail {
+
+                DYAdaptiveActionRail { edge in
+                    HStack(alignment: .bottom, spacing: 12) {
+                        if edge == .leading { actionRail(fg, edge: edge) }
+                        if !chromeMode.hidesInfo || (isCurrent && peek.on) { info(fg).transition(.opacity) }
+                        Spacer(minLength: 0)
+                        if edge == .trailing { actionRail(fg, edge: edge) }
+                    }
+                    .padding(.horizontal, chromeSidePadding)
+
+                    .padding(.bottom, max(insets.bottom, 18) + (item.images.isEmpty ? 8 : 24))
+                }
+
+                .opacity(boost.boosting ? 0 : 1)
+                .animation(.easeOut(duration: 0.15), value: boost.boosting)
+            } else {
+                HStack(alignment: .bottom, spacing: 12) {
+                    info(fg)
+                    Spacer(minLength: 0)
+                    actions(fg)
+                        .offset(x: DYDuoMetrics.actionRailHorizontalOffset(
+                            isRegular: hSize == .regular, trailingInset: systemColumnInset,
+                            columnWidth: actionColumnWidth, outerPadding: chromeSidePadding,
+                            opticalLeadingInset: theme.media.expandedRailOpticalInset))
+                        .modifier(DYRailReservedNudge())
+                        .offset(x: hSize == .compact ? -9 : 0)
+                        .padding(.bottom, item.images.isEmpty ? 56 : 0)
+                }
+                .padding(.horizontal, chromeSidePadding)
+                .padding(.bottom, max(insets.bottom, 18) + (item.images.isEmpty ? 36 : 24))
+                .opacity(boost.boosting ? 0 : 1)
+                .animation(.easeOut(duration: 0.15), value: boost.boosting)
+            }
+        }
+        .overlay(alignment: .bottom) {
+            if dm.showInput, rootRailTab == nil || onBack != nil {
+                DYDanmakuBar(model: dm, focused: $danmakuFocused, onSend: sendDanmaku).padding(.bottom, max(insets.bottom, 12) + 6)
+            }
+        }
+        .preference(key: DYFeedInputActivePreference.self, value: isCurrent && dm.showInput)
+        .preference(key: DYFeedComposerPreference.self, value: composerEntry)
+        .preference(key: DYFeedRailPreference.self, value: railEntry(fg))
+        .preference(key: DYTouchpadActionsKey.self, value: isCurrent && onBack == nil ? DYTouchpadActions(id: item.id, view: AnyView(actions(fg))) : nil)
+        .animation(.snappy, value: heart)
+        .onChange(of: isCurrent) { _, c in
+            if !c { dm.showInput = false }
+            if c, onBack == nil { DYBoostRouter.shared.adopt(boost) }
+        }
+        .onAppear { if isCurrent, onBack == nil { DYBoostRouter.shared.adopt(boost) } }
+
+        .task(id: isCurrent) { await dm.load(item, isCurrent: isCurrent, bridge: bridge) }
+    }
+
+    private func sendDanmaku() {
+        Task { if await dm.send(item, bridge: bridge, onToast: onToast) { danmakuFocused = false } }
+    }
+
+    private var composerEntry: [DYFeedComposerEntry] {
+        guard isCurrent, dm.showInput, onBack == nil, let rootRailTab else { return [] }
+        return [DYFeedComposerEntry(id: item.id, tab: rootRailTab,
+                                   content: AnyView(DYDanmakuBar(model: dm, focused: $danmakuFocused, onSend: sendDanmaku).padding(.bottom, 8)))]
+    }
+
+    private func railEntry(_ fg: Color) -> [DYFeedRailEntry] {
+        guard isCurrent, onBack == nil, let rootRailTab else { return [] }
+        return [DYFeedRailEntry(id: item.id, tab: rootRailTab, actions: AnyView(actions(fg)))]
+    }
+
+
+    private func addWatchLater() {
+        guard let bridge else { return }
+        Task {
+            do {
+                switch try await bridge.addWatchLater(item.id) {
+                case .ok: onToast?("已加入稍后再看")
+                case .notLoggedIn: onToast?("抖音未登录")
+                case .failed(let why): onToast?("没加进去：" + why)
+                }
+            } catch { onToast?("没加进去：" + error.localizedDescription) }
+        }
+    }
+
+    private func save() {
+        guard !saving else { return }
+        saving = true
+        onToast?("正在保存…")
+        Task {
+            do {
+                try await DYSaver.save(item, fromOfflineLibrary: usesOfflineFile)
+                onToast?(item.images.isEmpty ? "视频已保存到相册" : "图集已保存到相册")
+            } catch {
+                onToast?("保存失败：\(error.localizedDescription)")
+            }
+            saving = false
+        }
+    }
+
+
+    private func info(_ fg: Color) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+
+            if let product = item.product { DYProductPill(product: product, foreground: fg) }
+            HStack(spacing: 8) {
+                Button(action: { if !boost.blocksTap { onAuthor() } }) {
+                    HStack(spacing: 8) {
+                        CachedAsyncImage(url: item.author.avatar.flatMap(URL.init(string:))) { img in
+                            img.resizable().scaledToFill()
+                        } placeholder: { theme.media.chromeFill.color(for: scheme) }
+                        .frame(width: 34, height: 34)
+                        .clipShape(Circle())
+                        .overlay(Circle().stroke(fg.opacity(0.9), lineWidth: 1))
+                        .overlay(alignment: .bottomTrailing) {
+
+                            let followed = (item.author.follow ?? 0) > 0
+                            DYAuthorFollowMark(followed: followed)
+                                .offset(x: 3, y: 3)
+                                .accessibilityIdentifier(followed ? "douyin.author.followed" : "douyin.author.notfollowed")
+                        }
+                        Text(item.author.name).font(.subheadline.weight(.semibold)).foregroundStyle(fg).lineLimit(1)
+                    }
+                }
+                .buttonStyle(.plain)
+                .modifier(DYHoldBoost(control: boost))
+                .accessibilityIdentifier("douyin.author")
+            }
+            DYWorkMetadataText(item: item, active: isCurrent)
+                .font(.subheadline)
+                .foregroundStyle(theme.media.onMediaSecondary.color(for: scheme))
+                .lineLimit(2)
+                .fixedSize(horizontal: false, vertical: true)
+            if !item.desc.isEmpty {
+                DYExpandableTitle(text: item.desc, foreground: fg,
+                                  secondary: theme.media.onMediaSecondary.color(for: scheme),
+                                  hashtagNames: item.hashtagNames ?? [])
+            }
+            if !item.music.isEmpty {
+                Label(item.music, systemImage: "music.note")
+                    .font(.caption).lineLimit(1)
+                    .foregroundStyle(theme.media.onMediaSecondary.color(for: scheme))
+            }
+        }
+        .themeShadow(.mediaLabel)
+    }
+
+
+    @Environment(\.dyRootRailTab) private var rootRailTab
+
+    private func actionRail(_ fg: Color, edge: HorizontalEdge) -> some View {
+        Group {
+            if rootRailTab != nil && onBack == nil {
+                Color.clear.frame(width: actionColumnWidth, height: 0).allowsHitTesting(false)
+            } else {
+                actions(fg)
+                    .fixedSize()
+                    .modifier(DYRailReservedNudge(railEdge: edge))
+                    .padding(.bottom, item.images.isEmpty ? 56 : 0)
+            }
+        }
+        .padding(.horizontal, hSize == .compact ? 9 : 0)
+    }
+
+    private func actions(_ fg: Color) -> some View {
+        VStack(spacing: theme.media.actionGroupSpacing) {
+            if let onBack {
+
+
+                ZStack {
+                    Button(action: onBack) {
+                        Image(systemName: "chevron.backward")
+                            .font(.title2.weight(.medium))
+                            .foregroundStyle(fg)
+                            .frame(width: 50, height: 50)
+                            .contentShape(Circle())
+                    }
+                    .buttonStyle(.plain)
+                    .ddMediaGlassCircle()
+                    if chromeMode.usesRail && !usesOfflineFile {
+                        DDRailProgressRing(show: isCurrent, fg: fg)
+                    }
+                }
+                .frame(width: DDRailMetrics.entryDiameter, height: DDRailMetrics.entryDiameter)
+                .accessibilityElement(children: .combine)
+                .accessibilityLabel("返回上一层")
+                .accessibilityIdentifier(backIdentifier)
+            }
+            VStack(spacing: theme.media.actionItemSpacing) {
+                railItem(liked ? "heart.fill" : "heart", DYFormat.count(item.stats.digg + (liked ? 1 : 0)),
+                         tint: liked ? theme.status.danger.color(for: scheme) : fg, "douyin.like", onLike)
+                railItem("ellipsis.bubble", DYFormat.count(item.stats.comment), tint: fg, "douyin.comments", onComments)
+                railItem(collected ? "star.fill" : "star", DYFormat.count(item.stats.collect + (collected ? 1 : 0)),
+                         tint: collected ? theme.status.warning.color(for: scheme) : fg, "douyin.collect", onCollect)
+                if !chromeMode.usesRail {
+                    railItem("magnifyingglass", "", tint: fg, "douyin.search", onSearch)
+                }
+                if item.images.isEmpty {
+
+
+                    railItem(autoFit ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right", "", tint: fg,
+                             "douyin.fit") {
+                        autoFit.toggle()
+                        onToast?(autoFit ? "铺满：开" : "完整画面")
+                    }
+                }
+            }
+            .padding(.vertical, 8)
+            .frame(width: railWidth)
+            .frame(width: actionColumnWidth)
+            moreMenu(fg)
+        }
+        .themeShadow(.mediaLabel)
+    }
+
+    private func railItem(_ icon: String, _ text: String, tint: Color, _ id: String, _ act: @escaping () -> Void) -> some View {
+        Button(action: { if !boost.blocksTap { act() } }) {
+            VStack(spacing: 2) {
+                Group {
+                    if id == "douyin.fit" {
+                        DYFitCornerGlyph(inward: !autoFit)
+                            .stroke(tint, style: StrokeStyle(lineWidth: theme.media.actionGlyphStroke, lineCap: .round, lineJoin: .round))
+                            .frame(width: 24, height: 24)
+                    } else {
+                        Image(systemName: icon)
+                            .font(.system(size: 24, weight: .semibold, design: .rounded))
+                            .foregroundStyle(tint)
+                    }
+                }
+                .frame(width: 34, height: 34)
+                if !text.isEmpty {
+                    Text(text).font(.caption2.weight(.medium)).monospacedDigit()
+                        .foregroundStyle(theme.media.onMediaSecondary.color(for: scheme))
+                        .lineLimit(1).minimumScaleFactor(0.7)
+                }
+            }
+
+
+            .frame(width: railWidth, height: text.isEmpty ? 36 : 50, alignment: .top)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .modifier(DYHoldBoost(control: boost))
+        .accessibilityIdentifier(id)
+    }
+
+    private func rateTitle(_ r: Double) -> String { r == 1 ? "正常速度" : String(format: "%g 倍速", r) }
+
+
+    @ViewBuilder
+    private func moreMenu(_ fg: Color) -> some View {
+        Menu {
+            ControlGroup {
+                if offlinePlayback?.onlineActionsAllowed == false {
+                    Button("复制链接", systemImage: "link") {
+                        DYCopyVideoLink.copy(item)
+                        onToast?("链接已复制")
+                    }
+                } else {
+                    DYForwardMenu(item: item, bridge: bridge, foreground: fg)
+                }
+                if let onDislike {
+                    Button("不感兴趣", systemImage: "hand.thumbsdown") { onDislike() }
+                        .accessibilityIdentifier("douyin.dislike")
+                }
+                Button {
+                    save()
+                } label: {
+                    Label(saving ? "保存中…" : "下载", systemImage: "arrow.down.to.line")
+                }
+                .disabled(saving)
+                .accessibilityIdentifier("douyin.save")
+            }
+
+            Section {
+                if item.images.isEmpty, DYVideoFit.showsLabeledControl(on: .upstreamMore) {
+                    Toggle(isOn: $autoFit) {
+                        Label(DYVideoFit.title, systemImage: "arrow.up.left.and.arrow.down.right")
+                    }
+                    .accessibilityIdentifier(DYVideoFit.moreIdentifier)
+                }
+                Menu {
+                    Picker("倍速", selection: Binding(
+                        get: { playbackRate },
+                        set: { r in playbackRate = r; onToast?(rateTitle(r)) })) {
+                        ForEach([0.75, 1.0, 1.25, 1.5, 2.0], id: \.self) { r in Text(rateTitle(r)).tag(r) }
+                    }
+                } label: {
+                    Label("倍速 · \(playbackRate == playbackRate.rounded() ? String(format: "%.0f", playbackRate) : String(format: "%g", playbackRate))×", systemImage: "speedometer")
+                }
+                .accessibilityIdentifier("douyin.quick.speed")
+                Toggle(isOn: $muted) { Label("静音", systemImage: "speaker.slash") }
+                    .accessibilityIdentifier("douyin.quick.muted")
+                Toggle(isOn: $bgPlay) { Label("听书模式（后台播放）", systemImage: "headphones") }
+                    .accessibilityIdentifier("douyin.quick.bgplay")
+                Toggle(isOn: $autoNext) { Label("自动连播", systemImage: "play.square.stack") }
+                    .accessibilityIdentifier("douyin.quick.autonext")
+            }
+            if bridge != nil {
+                Button("稍后再看", systemImage: "clock") { addWatchLater() }
+                    .accessibilityIdentifier("douyin.watchlater.add")
+            }
+
+            if item.images.isEmpty, bridge != nil {
+                Button("发弹幕", systemImage: "text.bubble") {
+                    dm.showInput = true
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { danmakuFocused = true }
+                }
+                .accessibilityIdentifier("douyin.danmaku.open")
+            }
+            moreExtras
+        } label: {
+            Image(systemName: "ellipsis")
+                .font(.system(size: theme.media.moreGlyphSize, weight: .regular, design: .rounded))
+                .foregroundStyle(fg)
+                .frame(width: 50, height: 50)
+                .contentShape(Circle())
+                .background {
+                    Circle().fill(.clear)
+                        .frame(width: 34, height: 34)
+                        .glassEffect(.clear, in: .circle)
+                        .allowsHitTesting(false)
+                }
+                .frame(width: 54)
+        }
+        .menuStyle(.button)
+        .buttonStyle(.plain)
+        .accessibilityIdentifier("douyin.more")
+        .modifier(DYForwardPresentation(item: item, fromOfflineLibrary: usesOfflineFile,
+                                        onVisibilityChanged: { shareCoversOfflineVideo = usesOfflineFile && $0 }))
+    }
+
+}
+
+@available(iOS 27.1, *)
+struct DYClassicVideoPage: View {
+    @Environment(\.dyOfflineVideoPlayback) private var offlinePlayback
+    private var usesOfflineFile: Bool { offlinePlayback?.inLibrary == true }
+    @Environment(\.duoCleanScreen) private var cleanScreen
+    @Environment(\.duoSystemBars) private var systemBars
+    @Environment(\.toolbarVerticalEdge) private var verticalBarEdge
+    @Environment(\.duoInlineVideoNavigation) private var inlineNavigation
+    @Environment(\.dyStacksLandscapeComments) private var stacksLandscapeComments
+    @Environment(\.dyHingeClosed) private var hingeClosed
+    @Environment(\.displayScale) private var displayScale
+    @Environment(\.duoVisibleVideo) private var visibleVideo
+    @Environment(\.horizontalSizeClass) private var hSize
+    @Environment(\.verticalSizeClass) private var vSize
+    private var lowersActionRail: Bool {
+        systemBars && ((stacksLandscapeComments && !hingeClosed)
+            || (!DYDuoMetrics.isDuoHardware && vSize == .regular))
+    }
+    private var railWidth: CGFloat { hSize == .compact ? 50 : 54 }
+    private var chromeSidePadding: CGFloat { 12 }
+    private var videoWindow: UIWindow? {
+        UIApplication.shared.connectedScenes
+            .compactMap { $0 as? UIWindowScene }
+            .filter { $0.activationState == .foregroundActive }
+            .flatMap(\.windows)
+            .first(where: \.isKeyWindow)
+    }
+
+
+    private var systemColumnInset: CGFloat {
+        max(insets.trailing, videoWindow?.safeAreaInsets.right ?? 0)
+    }
+    private var actionRailTrailingPadding: CGFloat {
+        guard !inlineNavigation else { return chromeSidePadding }
+
+
+        return max(chromeSidePadding, systemColumnInset / 2 - railWidth / 2
+                   + theme.media.expandedRailOpticalInset)
+    }
+    private var mediaBottomInset: CGFloat {
+
+
+
+        systemBars && verticalBarEdge != nil ? DYDuoMetrics.windowBottomInset : insets.bottom
+    }
+    private var contentInsets: EdgeInsets {
+        guard systemBars else { return EdgeInsets() }
+        let left = DYDuoMetrics.windowLeftInset
+
+
+        let bottom = verticalBarEdge == nil && !inlineNavigation ? min(insets.bottom, 24) : 0
+        return EdgeInsets(top: 0, leading: max(insets.leading, left),
+                          bottom: bottom, trailing: inlineNavigation ? 0 : max(systemColumnInset, railWidth + chromeSidePadding))
+    }
+    @Environment(\.appTheme) private var theme
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.dyExpandVideoCaption) private var expandVideoCaption
+    @Environment(\.dyInlineCommentVisible) private var inlineCommentVisible
+    let item: DYAweme
+    let isCurrent: Bool
+    let insets: EdgeInsets
+    let resume: Double?
+    let liked: Bool
+    let collected: Bool
+    let onLike: () -> Void
+    let onCollect: () -> Void
+    let onDoubleTap: () -> Void
+    let onComments: () -> Void
+    let onAuthor: () -> Void
+    let onSavePosition: (Double) -> Void
+    let preloader: DYPreloader
+    let bridge: DouyinBridge?
+    let onToast: ((String) -> Void)?
+
+    let onDislike: (() -> Void)?
+
+    var onEnded: (() -> Void)? = nil
+    var onShowFollowing: (() -> Void)? = nil
+    var onNavigateLeft: (() -> Void)? = nil
+    var onChannelDrag: ((CGFloat, CGFloat) -> Void)? = nil
+    var onChannelDragEnd: ((CGFloat, CGFloat, CGFloat, Bool) -> Void)? = nil
+
+    @State private var authorImage: UIImage?
+    @State private var followedOverride: Bool?
+    @State private var followBusy = false
+    private var authorFollowed: Bool { followedOverride ?? ((item.author.follow ?? 0) > 0) }
+    private var followStates: AnyPublisher<[String: Bool], Never> {
+        bridge?.$authorFollowStates.eraseToAnyPublisher() ?? Just([:]).eraseToAnyPublisher()
+    }
+    @Environment(\.ddScale) private var ui
+    @AppStorage("douyin_autoplay_v1") private var autoNext = false
+    @State private var heart = false
+    @State private var showShare = false
+    @State private var showOptions = false
+    @FocusState private var danmakuFocused: Bool
+    @StateObject private var dm = DYDanmakuModel()
+    @AppStorage(DYVideoFit.preferenceKey) private var autoFit = true
+    @AppStorage("douyin_danmaku_v1") private var danmakuOn = true
+
+    @StateObject private var boost = DYBoostControl()
+
+    init(item: DYAweme, isCurrent: Bool, insets: EdgeInsets, resume: Double?, liked: Bool, collected: Bool,
+         onLike: @escaping () -> Void, onCollect: @escaping () -> Void, onDoubleTap: @escaping () -> Void,
+         onComments: @escaping () -> Void, onAuthor: @escaping () -> Void, onSavePosition: @escaping (Double) -> Void,
+         preloader: DYPreloader, bridge: DouyinBridge? = nil, onToast: ((String) -> Void)? = nil,
+         onDislike: (() -> Void)? = nil,
+         onEnded: (() -> Void)? = nil,
+         onShowFollowing: (() -> Void)? = nil, onNavigateLeft: (() -> Void)? = nil,
+         onChannelDrag: ((CGFloat, CGFloat) -> Void)? = nil,
+         onChannelDragEnd: ((CGFloat, CGFloat, CGFloat, Bool) -> Void)? = nil) {
+        self.item = item; self.isCurrent = isCurrent; self.insets = insets; self.resume = resume
+        self.liked = liked; self.collected = collected
+        self.onLike = onLike; self.onCollect = onCollect; self.onDoubleTap = onDoubleTap
+        self.onComments = onComments; self.onAuthor = onAuthor; self.onSavePosition = onSavePosition
+        self.preloader = preloader; self.bridge = bridge; self.onToast = onToast
+        self.onDislike = onDislike
+        self.onEnded = onEnded
+        self.onShowFollowing = onShowFollowing
+        self.onNavigateLeft = onNavigateLeft
+        self.onChannelDrag = onChannelDrag
+        self.onChannelDragEnd = onChannelDragEnd
+    }
+
+    var body: some View {
+        let fg = theme.media.onMedia.color(for: scheme)
+        ZStack(alignment: .bottomLeading) {
+            if item.images.isEmpty,
+               let source = usesOfflineFile ? offlinePlayback?.localURL() : item.play.flatMap(URL.init(string:)) {
+
+
+
+
+                let url = usesOfflineFile ? source : (DYVideoCache.localURL(item.id) ?? source)
+
+                PlayerPage.external(id: item.id, title: item.desc, url: url, durationSec: item.duration,
+                                    isActive: isCurrent, topInset: insets.top, bottomInset: mediaBottomInset,
+                                    resumePosition: resume, compactChrome: true,
+                                    preparedPlayer: usesOfflineFile ? nil : { preloader.take(item.id) },
+                                    returnPlayer: usesOfflineFile ? nil : { preloader.giveBack(item.id, $0) },
+                                    onEnded: autoNext ? onEnded : nil,
+                                    onDoubleTap: {
+                                        onDoubleTap()
+                                        heart = true
+                                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.7) { heart = false }
+                                    },
+                                    onSavePosition: onSavePosition, onClose: {}, fillWidth: autoFit,
+                                    onFillWidthChange: { autoFit = $0 },
+                                    danmaku: danmakuOn ? dm.items : [],
+                                    altURL: usesOfflineFile ? nil : source,
+                                    quality: item.q,
+                                    fastURL: usesOfflineFile ? nil : item.playFast.flatMap(URL.init(string:)),
+                                    posterURL: usesOfflineFile ? nil : item.cover.flatMap(URL.init(string:)),
+                                    videoAspect: item.videoAspect,
+                                    headEndSeconds: nil,
+                                    continuationURL: nil,
+                                    onSwipeLeft: onChannelDrag == nil && !cleanScreen ? { (onNavigateLeft ?? onAuthor)() } : nil,
+                                    onSwipeRight: onChannelDrag == nil && !cleanScreen ? { onShowFollowing?() } : nil,
+                                    onContextMenu: { if !cleanScreen { showOptions = true } },
+                                    boost: boost,
+                                    onHorizontalDrag: cleanScreen ? nil : onChannelDrag,
+                                    onHorizontalDragEnd: cleanScreen ? nil : onChannelDragEnd)
+                    .environment(\.duoContentInsets, contentInsets)
+                    .environment(\.dyUsesClassicVideoLayout, true)
+            } else if usesOfflineFile {
+                ContentUnavailableView("这个离线视频已移除", systemImage: "airplane")
+            } else {
+
+                DYImageGallery(images: item.images,
+                               musicURL: item.musicURL.flatMap(URL.init(string:)),
+                               isActive: isCurrent,
+                               muted: DYGalleryAudio.globalMuted,
+                               hidesIndex: cleanScreen,
+                               onDoubleTap: {
+                                   onDoubleTap()
+                                   heart = true
+                                   DispatchQueue.main.asyncAfter(deadline: .now() + 0.7) { heart = false }
+                               })
+            }
+
+            if heart && !cleanScreen {
+                Image(systemName: "heart.fill")
+                    .font(.system(size: theme.typography.pointSize(.splash)))
+                    .scaleEffect(1.7)
+                    .foregroundStyle(theme.status.danger.color(for: scheme))
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .transition(.scale.combined(with: .opacity))
+                    .allowsHitTesting(false)
+            }
+
+            if !cleanScreen && !inlineCommentVisible {
+                info(fg)
+                    .padding(.horizontal, chromeSidePadding)
+                    .padding(contentInsets)
+                    .padding(.bottom, DYDuoMetrics.mediaBottomPadding(mediaBottomInset) + (item.images.isEmpty ? 16 * ui : 16))
+            }
+        }
+        .overlay(alignment: .trailing) {
+            if !cleanScreen && !inlineCommentVisible && !inlineNavigation && (!systemBars || verticalBarEdge == nil) {
+                let rail = compactActions(fg)
+                    .modifier(DYRailReservedNudge())
+                    .padding(.trailing, actionRailTrailingPadding)
+                if lowersActionRail {
+                    GeometryReader { viewport in
+                        let viewportBottom = viewport.frame(in: .global).maxY
+                        let windowBottom = videoWindow?.bounds.maxY ?? viewportBottom
+
+                        let bottomPadding = max(0, viewportBottom - windowBottom + 96)
+                        rail.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
+                            .padding(.bottom, bottomPadding)
+                    }
+                } else {
+                    rail
+                }
+            }
+        }
+        .preference(key: DYActiveVideoActionsKey.self,
+                    value: systemBars && isCurrent && !inlineNavigation ? toolbarActions(fg) : nil)
+        .preference(key: DYTouchpadActionsKey.self,
+                    value: isCurrent && !inlineNavigation ? DYTouchpadActions(id: item.id, view: AnyView(actions(fg).padding(.vertical, 8).ddMediaGlassCapsule())) : nil)
+        .overlay(alignment: .bottom) {
+            if dm.showInput { DYDanmakuBar(model: dm, focused: $danmakuFocused, onSend: sendDanmaku).padding(.bottom, max(insets.bottom, 0) + 4) }
+        }
+        .sensoryFeedback(.impact(weight: .light), trigger: liked) { old, new in !old && new }
+        .dyBottomSheet(isPresented: $showShare, kind: .share) {
+            DYForwardScreen(item: item, fromOfflineLibrary: usesOfflineFile,
+                            onlineActionsAllowed: offlinePlayback?.onlineActionsAllowed != false)
+        }
+        .dyBottomSheet(isPresented: $showOptions, kind: .options) {
+            DYVideoOptionsPanel(onDislike: onDislike, onSendDanmaku: bridge == nil ? nil : {
+                dm.showInput = true
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { danmakuFocused = true }
+            }, onWatchLater: bridge == nil ? nil : { addWatchLater() })
+        }
+        .onAppear { if isCurrent { publishVisible() } }
+        .onChange(of: isCurrent) { _, active in if active { publishVisible() } }
+        .onReceive(followStates) { states in
+            followedOverride = states[item.author.secUid ?? ""] ?? states[item.author.uid ?? ""]
+        }
+        .task(id: item.author.avatar) {
+            guard let url = item.author.avatar.flatMap(URL.init(string:)) else { authorImage = nil; return }
+            let image = await ImageCache.shared.load(url)
+            guard !Task.isCancelled else { return }
+            authorImage = image.map(circularAvatar)
+        }
+        .animation(.snappy, value: heart)
+        .onChange(of: isCurrent) { _, c in if !c { dm.showInput = false } }
+
+        .task(id: isCurrent) { await dm.load(item, isCurrent: isCurrent, bridge: bridge) }
+    }
+
+    private func sendDanmaku() {
+        Task { if await dm.send(item, bridge: bridge, onToast: onToast) { danmakuFocused = false } }
+    }
+
+
+
+
+    private func addWatchLater() {
+        guard let bridge else { return }
+        Task {
+            do {
+                switch try await bridge.addWatchLater(item.id) {
+                case .ok: onToast?("已加入稍后再看")
+                case .notLoggedIn: onToast?("抖音未登录")
+                case .failed(let why): onToast?("没加进去：" + why)
+                }
+            } catch { onToast?("没加进去：" + error.localizedDescription) }
+        }
+    }
+
+    private func publishVisible() {
+        guard visibleVideo.wrappedValue?.id != item.id else { return }
+        visibleVideo.wrappedValue = item
+    }
+
+
+    private func info(_ fg: Color) -> some View {
+        VStack(alignment: .leading, spacing: 5) {
+            if let product = item.product { DYProductPill(product: product, foreground: fg) }
+            Button(action: onAuthor) {
+                Text("@" + item.author.name).font(.headline.weight(.bold))
+                    .foregroundStyle(fg).lineLimit(1)
+            }
+            .buttonStyle(.plain)
+            .accessibilityIdentifier("douyin.author")
+            if !item.desc.isEmpty {
+                DYClassicExpandableTitle(text: item.desc, foreground: fg.opacity(0.9),
+                                  secondary: fg.opacity(0.7), hashtagNames: item.hashtagNames ?? [],
+                                  onExpand: expandVideoCaption.map { open in { open(item) } })
+            }
+            DYWorkMetadataText(item: item, active: isCurrent)
+                .font(.caption2.weight(.regular))
+                .foregroundStyle(fg.opacity(0.62))
+                .lineLimit(2).fixedSize(horizontal: false, vertical: true)
+            if !item.music.isEmpty {
+                Label(item.music, systemImage: "music.note")
+                    .font(.caption2).lineLimit(1)
+                    .foregroundStyle(fg.opacity(0.54))
+                    .accessibilityIdentifier("douyin.video.music")
+            }
+        }
+        .themeShadow(.mediaLabel)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("douyin.video.info")
+    }
+
+    private var authorButton: some View {
+        DYAuthorAvatarControl(image: authorImage, name: item.author.name,
+                              onAuthor: guardedAuthor, follow: followBadge)
+            .frame(width: railWidth)
+    }
+
+    private var followBadge: AnyView? {
+        guard bridge != nil, !authorFollowed,
+              item.author.uid?.isEmpty == false || item.author.secUid?.isEmpty == false else { return nil }
+        return AnyView(Button {
+            guard !boost.blocksTap else { return }
+            Task { await followAuthor() }
+        } label: {
+            DYAuthorFollowMark(followed: false, busy: followBusy)
+            .frame(width: 28, height: 28).contentShape(Circle())
+        }
+        .buttonStyle(.plain).disabled(followBusy)
+        .accessibilityLabel("关注 " + item.author.name)
+        .accessibilityIdentifier("douyin.author.followBadge"))
+    }
+
+    private func followAuthor() async {
+        guard let bridge, !followBusy, !authorFollowed else { return }
+        followBusy = true
+        defer { followBusy = false }
+        do {
+            if let failure = try await bridge.followVideoAuthor(item.author) { onToast?(failure) }
+        } catch { onToast?("关注失败：" + error.localizedDescription) }
+    }
+
+    private func compactActions(_ foreground: Color) -> some View {
+        actions(foreground)
+            .frame(width: railWidth)
+            .padding(.vertical, 7)
+            .themeShadow(.mediaLabel)
+            .modifier(DYHoldBoostArea(control: item.images.isEmpty ? boost : nil))
+    }
+
+    private func toolbarActions(_ fg: Color) -> DYVideoToolbarActions {
+        DYVideoToolbarActions(
+            avatarImage: authorImage, authorName: item.author.name,
+            onAuthor: guardedAuthor, follow: followBadge,
+            like: AnyView(railItem(liked ? "heart.fill" : "heart", DYFormat.count(item.stats.digg + (liked ? 1 : 0)),
+                                  tint: liked ? theme.status.danger.color(for: scheme) : fg, "douyin.like", onLike)),
+            comments: AnyView(railItem("ellipsis.bubble", DYFormat.count(item.stats.comment), tint: fg, "douyin.comments", onComments)),
+            collect: AnyView(railItem(collected ? "star.fill" : "star", DYFormat.count(item.stats.collect + (collected ? 1 : 0)),
+                                     tint: collected ? theme.status.warning.color(for: scheme) : fg, "douyin.collect", onCollect)),
+            share: AnyView(railItem("arrowshape.turn.up.right", DYFormat.count(item.stats.share), tint: fg, "douyin.share") { showShare = true }),
+            boost: item.images.isEmpty ? boost : nil
+        )
+    }
+
+    private func circularAvatar(_ image: UIImage) -> UIImage {
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = displayScale
+        return UIGraphicsImageRenderer(size: CGSize(width: 36, height: 36), format: format).image { _ in
+            let rect = CGRect(x: 1, y: 1, width: 34, height: 34)
+            UIBezierPath(ovalIn: rect).addClip()
+            let ratio = max(rect.width / max(image.size.width, 1), rect.height / max(image.size.height, 1))
+            let size = CGSize(width: image.size.width * ratio, height: image.size.height * ratio)
+            image.draw(in: CGRect(x: 18 - size.width / 2, y: 18 - size.height / 2, width: size.width, height: size.height))
+            UIColor.white.setStroke()
+            UIBezierPath(ovalIn: rect).stroke()
+        }.withRenderingMode(.alwaysOriginal)
+    }
+
+
+
+    private func actions(_ fg: Color) -> some View {
+        VStack(spacing: 4) {
+            authorButton
+            railItem(liked ? "heart.fill" : "heart", DYFormat.count(item.stats.digg + (liked ? 1 : 0)),
+                     tint: liked ? theme.status.danger.color(for: scheme) : fg, "douyin.like", onLike)
+            railItem("ellipsis.bubble", DYFormat.count(item.stats.comment), tint: fg, "douyin.comments", onComments)
+            railItem(collected ? "star.fill" : "star", DYFormat.count(item.stats.collect + (collected ? 1 : 0)),
+                     tint: collected ? theme.status.warning.color(for: scheme) : fg, "douyin.collect", onCollect)
+            railItem("arrowshape.turn.up.right", DYFormat.count(item.stats.share), tint: fg, "douyin.share") { showShare = true }
+        }
+        .foregroundStyle(fg)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("douyin.video.actions")
+    }
+
+
+    private func guardedAuthor() { if !boost.blocksTap { onAuthor() } }
+
+    private func railItem(_ icon: String, _ text: String, tint: Color, _ id: String, _ act: @escaping () -> Void) -> some View {
+        Button(action: { if !boost.blocksTap { act() } }) {
+            VStack(spacing: 2) {
+                Image(systemName: icon)
+                    .resizable().scaledToFit()
+                    .frame(width: 24, height: 24)
+                    .foregroundStyle(tint)
+                    .frame(height: 30)
+                if !text.isEmpty {
+                    Text(text).font(.caption2.weight(.medium)).monospacedDigit()
+                        .foregroundStyle(theme.media.onMediaSecondary.color(for: scheme))
+                        .lineLimit(1).minimumScaleFactor(0.7)
+                }
+            }
+            .frame(width: railWidth, height: text.isEmpty ? 44 : 46)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel((id == "douyin.like" ? "点赞" : id == "douyin.comments" ? "评论" : id == "douyin.collect" ? "收藏" : "分享") + "，" + text)
+        .accessibilityIdentifier(id)
+    }
+
+}
+
+enum DYFormat {
+    private static let dateTimeFormatter: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.timeZone = .autoupdatingCurrent
+        formatter.dateFormat = "yyyy-MM-dd HH:mm"
+        return formatter
+    }()
+
+    static func dateTime(_ date: Date) -> String {
+        dateTimeFormatter.string(from: date)
+    }
+
+    static func clock(_ t: Double) -> String {
+        guard t.isFinite, t >= 0 else { return "0:00" }
+        let i = Int(t.rounded(.down))
+        return i >= 3600 ? String(format: "%d:%02d:%02d", i / 3600, i % 3600 / 60, i % 60) : String(format: "%d:%02d", i / 60, i % 60)
+    }
+    static func count(_ n: Int) -> String {
+        if n >= 100_000_000 { return String(format: "%.1f亿", Double(n) / 1e8) }
+        if n >= 10_000 { return String(format: "%.1fw", Double(n) / 1e4) }
+        return "\(n)"
+    }
+    static func time(_ ts: Double) -> String {
+        let d = Date().timeIntervalSince1970 - ts
+        if d < 3600 { return "\(max(1, Int(d / 60)))分钟前" }
+        if d < 86400 { return "\(Int(d / 3600))小时前" }
+        if d < 86400 * 30 { return "\(Int(d / 86400))天前" }
+        let f = DateFormatter(); f.dateFormat = "yyyy-MM-dd"
+        return f.string(from: Date(timeIntervalSince1970: ts))
+    }
+}
+
+
+
+private struct DYHorizontalCommentCloseButton: UIViewRepresentable {
+    let tint: UIColor
+    let onClose: () -> Void
+
+    final class Anchor: UIView {
+        let button = UIButton(type: .system)
+        var onClose: (() -> Void)?
+
+        override init(frame: CGRect) {
+            super.init(frame: frame)
+            isUserInteractionEnabled = false
+            button.setImage(UIImage(systemName: "xmark",
+                                    withConfiguration: UIImage.SymbolConfiguration(textStyle: .subheadline, scale: .medium)),
+                            for: .normal)
+            button.accessibilityLabel = "关闭评论"
+            button.accessibilityIdentifier = "douyin.comments.close"
+            button.addAction(UIAction { [weak self] _ in self?.onClose?() }, for: .touchUpInside)
+        }
+
+        required init?(coder: NSCoder) { nil }
+
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            positionButton()
+        }
+
+        override func layoutSubviews() {
+            super.layoutSubviews()
+            positionButton()
+        }
+
+        func positionButton() {
+            guard let window else {
+                button.removeFromSuperview()
+                return
+            }
+
+
+            if button.superview !== window { window.addSubview(button) }
+            button.frame = convert(bounds, to: window)
+        }
+    }
+
+    func makeUIView(context: Context) -> Anchor {
+        Anchor(frame: .zero)
+    }
+
+    func updateUIView(_ anchor: Anchor, context: Context) {
+        anchor.onClose = onClose
+        anchor.button.tintColor = tint
+        anchor.positionButton()
+    }
+
+    static func dismantleUIView(_ anchor: Anchor, coordinator: ()) {
+        anchor.button.removeFromSuperview()
+    }
+}
+
+struct DYCommentPanel: View {
+    @Environment(\.appTheme) private var theme
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.horizontalSizeClass) private var hSize
+    @Environment(\.dyCommentTrailingCleared) private var trailingCleared
+    @AppStorage(DDChromeMode.key) private var chromeModeRaw = DDChromeMode.classic.rawValue
+
+    private var usesClassicComments: Bool {
+        if #available(iOS 27.1, *) { return true }
+        return false
+    }
+    let bridge: DouyinBridge
+    let aweme: DYAweme
+    let onClose: (() -> Void)?
+
+    let focus: DYCommentFocus?
+    let fillsPane: Bool
+    let trailingInset: CGFloat
+    let horizontalStatus: Bool
+    @State private var items: [DYComment] = []
+    @State private var cursor = 0
+    @State private var hasMore = true
+    @State private var total = 0
+    @State private var loading = false
+    @State private var error: String?
+    @State private var replies: [String: [DYComment]] = [:]
+    @State private var replyCursor: [String: Int] = [:]
+    @State private var replyMore: [String: Bool] = [:]
+    @State private var replyLoading: Set<String> = []
+    @State private var replyErr: [String: String] = [:]
+    @State private var draft = ""
+    @State private var replyTo: DYComment?
+
+    @State private var replyParent: String?
+    @State private var highlight: String?
+    @State private var focusMiss = false
+    @State private var showEmoji = false
+    @State private var showAt = false
+    @State private var emojis: [DYEmoji] = []
+    @State private var friends: [DYFriend] = []
+    @State private var atLoading = false
+    @State private var atError: String?
+    @State private var sending = false
+
+    @State private var pending: [String: DYPendingSend] = [:]
+
+    @State private var confirmResend: String?
+
+    @State private var draftKey: String?
+    @State private var sendErr: String?
+    @State private var showRelogin = false
+
+    @State private var mySec: String?
+    @State private var myName: String?
+    @State private var myAvatar: String?
+    @State private var deletingComment: DYComment?
+    @State private var deletingParent: String?
+    @State private var deleteBusy = false
+
+    @State private var translated: [String: String] = [:]
+
+    @State private var pickedPhoto: PhotosPickerItem?
+    @State private var imageDraft: DYCommentImageDraft?
+    @State private var imageUploaded: DYImageXUploadResult?
+    @State private var imageLoading = false
+    @State private var digged: Set<String> = []
+    @State private var diggShown: [String: Int] = [:]
+    @State private var relatedWords: [String] = []
+    @State private var relatedQuery: DYRelatedQuery?
+    @Environment(\.dyOpenSearch) private var openSearch
+    @State private var listAtTop = true
+    @State private var bottomSafeArea = DYDuoMetrics.windowBottomInset
+
+    @State private var topVisibleID: String?
+    @State private var restoredFromMemory = false
+
+
+    @State private var pendingRestoreID: String?
+
+    @State private var restoringScroll = false
+    @FocusState private var inputFocused: Bool
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    private let replyAutoKeyboard = true
+
+    private var composerAnimation: Animation? {
+        reduceMotion ? nil : .snappy(duration: 0.28, extraBounce: 0.02)
+    }
+
+    init(bridge: DouyinBridge, aweme: DYAweme, onClose: (() -> Void)?, focus: DYCommentFocus? = nil,
+         fillsPane: Bool = false, trailingInset: CGFloat = 0, horizontalStatus: Bool = false) {
+        self.bridge = bridge; self.aweme = aweme; self.onClose = onClose
+        self.fillsPane = fillsPane
+        self.trailingInset = trailingInset
+        self.horizontalStatus = horizontalStatus
+        self.focus = focus?.awemeID == aweme.id ? focus : nil
+    }
+
+    @Environment(\.dyExpandedCaptionID) private var expandedCaptionID
+    private var showsCaption: Bool { usesClassicComments && expandedCaptionID == aweme.id }
+
+    private var headerTrailingInset: CGFloat {
+        horizontalStatus ? max(trailingInset, 184) : trailingInset
+    }
+
+    private var captionHeader: some View {
+        VStack(spacing: 0) {
+            DYVideoCaptionHeader(bridge: bridge, aweme: aweme, onClose: onClose,
+                                 authorTrailingInset: max(0, headerTrailingInset - trailingInset),
+                                 closeAtLeading: horizontalStatus,
+                                 stacksAuthorInfo: horizontalStatus)
+                .padding(.trailing, trailingInset)
+            Divider()
+        }
+    }
+
+    private var commentTitle: some View {
+        Text(total > 0 ? "\(DYFormat.count(total)) 条评论" : "评论")
+            .font(.subheadline.weight(.semibold))
+            .lineLimit(1)
+            .fixedSize(horizontal: true, vertical: false)
+            .accessibilityIdentifier("douyin.comments.title")
+    }
+
+    @ViewBuilder
+    private var closeButton: some View {
+        if !showsCaption, let onClose {
+            Button(action: onClose) {
+                Image(systemName: "xmark").font(.subheadline.weight(.semibold))
+                    .frame(width: 44, height: 44)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("关闭评论")
+            .accessibilityIdentifier("douyin.comments.close")
+        }
+    }
+
+    private var relatedSearch: some View {
+        ScrollView(.horizontal) {
+            HStack(spacing: 12) {
+                Text("相关搜索").font(.caption).foregroundStyle(.themeTextSecondary)
+                ForEach(relatedWords, id: \.self) { word in
+                    Button { searchRelated(word) } label: {
+                        Label(word, systemImage: "magnifyingglass")
+                            .font(.footnote).lineLimit(1)
+                            .foregroundStyle(theme.accent.color(for: scheme))
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+        }
+        .fixedSize(horizontal: false, vertical: true)
+        .scrollIndicators(.hidden)
+        .clipped()
+        .accessibilityIdentifier("douyin.comments.relatedSearch")
+    }
+
+    private var commentHeading: some View {
+        VStack(spacing: 0) {
+            Group {
+                if horizontalStatus && !showsCaption {
+                    HStack(spacing: 4) {
+                        if let onClose {
+                            DYHorizontalCommentCloseButton(tint: UIColor(Color.themeTextPrimary), onClose: onClose)
+                                .frame(width: 44, height: 44)
+                        }
+                        HStack(spacing: 0) {
+                            commentTitle
+                            Spacer(minLength: 0)
+                        }
+                        .frame(minHeight: 44)
+                        .contentShape(Rectangle())
+                        .modifier(DYPanelDismissGesture(allowsSwipeRight: true, onClose: onClose))
+                    }
+                    .frame(minHeight: max(44, DYDuoMetrics.windowSafeTop))
+                } else {
+                    ZStack(alignment: .trailing) {
+                        commentTitle.frame(maxWidth: .infinity)
+                        closeButton
+                    }
+                    .frame(minHeight: showsCaption ? 30 : 44)
+                }
+            }
+            .padding(.horizontal, 16)
+            .padding(.trailing, showsCaption ? trailingInset : headerTrailingInset)
+            .padding(.top, showsCaption ? 0 : 2)
+            if !relatedWords.isEmpty {
+                relatedSearch
+                    .padding(.horizontal, 16)
+                    .padding(.trailing, trailingInset)
+                    .padding(.bottom, showsCaption ? 0 : 4)
+            }
+            if !showsCaption { Divider() }
+        }
+        .foregroundStyle(.themeTextPrimary)
+        .contentShape(Rectangle())
+        .modifier(DYPanelDismissGesture(allowsSwipeRight: true,
+                                        onClose: horizontalStatus && !showsCaption ? nil : onClose))
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("douyin.comments.header")
+    }
+
+    var body: some View {
+        Group {
+            if usesClassicComments { classicBody } else { upstreamBody }
+        }
+        .accessibilityValue(usesClassicComments ? "经典评论" : "上游评论")
+
+
+        .environment(\.dyCommentInputFocused, inputFocused)
+        .environment(\.dyDismissCommentInput, { inputFocused = false })
+        .dyReloginSheet(isPresented: $showRelogin, bridge: bridge) { ok in
+            sendErr = ok ? "已核验账号资料；评论权限未确认，草稿已保留，请勿连续重发" : "未完成账号核验；原登录和草稿未自动清理"
+        }
+    }
+
+    private var upstreamBody: some View {
+        VStack(spacing: 0) {
+            HStack {
+                Text(total > 0 ? "\(DYFormat.count(total)) 条评论" : "评论").font(.subheadline.weight(.semibold))
+                    .accessibilityIdentifier("douyin.comments.title")
+                Spacer()
+                if let onClose {
+                    Button(action: onClose) { Image(systemName: "xmark").font(.subheadline.weight(.semibold)) }
+                        .buttonStyle(.plain)
+                        .accessibilityIdentifier("douyin.comments.close")
+                }
+            }
+            .foregroundStyle(.themeTextPrimary)
+            .padding(.horizontal, 16).padding(.vertical, 12)
+
+
+            .padding(.trailing, hSize == .regular && !trailingCleared ? 88 : 0)
+            Divider()
+            ScrollViewReader { proxy in
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 16) {
+                    if focusMiss {
+                        Text("这条评论已删除或暂不可见").font(.caption).foregroundStyle(.themeTextSecondary)
+                            .frame(maxWidth: .infinity)
+                    }
+                    ForEach(items) { c in
+                        VStack(alignment: .leading, spacing: 10) {
+                            row(c, parent: nil)
+                            if c.replies > 0 || !(replies[c.id] ?? []).isEmpty { replyBlock(c) }
+                        }
+                        .id(c.id)
+                    }
+                    if let error {
+                        Text(error).font(.caption).foregroundStyle(theme.status.danger.color(for: scheme))
+                    }
+                    if hasMore {
+                        ProgressView().frame(maxWidth: .infinity)
+                            .onAppear { Task { await load() } }
+                    } else if items.isEmpty {
+                        Text("还没有评论").font(.footnote).foregroundStyle(.themeTextSecondary).frame(maxWidth: .infinity)
+                    }
+                }
+                .scrollTargetLayout()
+                .padding(16)
+            }
+            .accessibilityIdentifier("douyin.comments.list")
+            .modifier(DYCommentTopTracker(ids: items.map(\.id), top: $topVisibleID, paused: restoringScroll))
+            .onChange(of: pendingRestoreID) { _, id in restoreUpstreamCommentPosition(proxy, to: id) }
+            .scrollDismissesKeyboard(.interactively)
+            .simultaneousGesture(TapGesture().onEnded { if inputFocused, !replyAutoKeyboard { inputFocused = false } })
+            .onChange(of: highlight) { _, h in
+                guard let h else { return }
+                withAnimation(.snappy) { proxy.scrollTo(h, anchor: .center) }
+            }
+            }
+            if !relatedWords.isEmpty {
+                Divider()
+                ScrollView(.horizontal) {
+                    HStack(spacing: 12) {
+                        Text("相关搜索").font(.caption).foregroundStyle(.themeTextSecondary)
+                        ForEach(relatedWords, id: \.self) { word in
+                            Button { searchRelated(word) } label: {
+                                Label(word, systemImage: "magnifyingglass")
+                                    .font(.footnote).lineLimit(1)
+                                    .foregroundStyle(theme.accent.color(for: scheme))
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                    .padding(.horizontal, 16).padding(.vertical, 10)
+                }
+                .scrollIndicators(.hidden)
+                .accessibilityIdentifier("douyin.comments.relatedSearch")
+            }
+            Divider()
+            inputBar
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("douyin.comments.panel")
+        .padding(.trailing, fillsPane ? trailingInset : 0)
+        .background {
+            if fillsPane { Color.ddBackground } else { GlassBackground() }
+        }
+        .modifier(DYRailReservedNudge(disabled: fillsPane))
+        .task(id: aweme.id) { relatedWords = await bridge.relatedSearch(for: aweme) }
+        .fullScreenCover(item: $relatedQuery) { query in
+            DYRelatedSearchScreen(bridge: bridge, word: query.word)
+        }
+        .onDisappear { saveCommentPosition() }
+        .onReceive(bridge.$signReady) { ok in signDone(ok) }
+    }
+
+    private var classicBody: some View {
+        panelContent
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background(fillsPane ? Color(uiColor: .secondarySystemBackground) : .clear)
+            .clipped()
+            .accessibilityElement(children: .contain)
+            .accessibilityIdentifier("douyin.comments.panel")
+            .onGeometryChange(for: CGFloat.self) { geo in
+                DYDuoMetrics.bottomSafeAreaOverlap(in: geo)
+            } action: { bottomSafeArea = $0 }
+            .task(id: aweme.id) { relatedWords = await bridge.relatedSearch(for: aweme) }
+            .fullScreenCover(item: $relatedQuery) { query in
+                DYRelatedSearchScreen(bridge: bridge, word: query.word)
+            }
+            .onDisappear { saveCommentPosition() }
+            .onReceive(bridge.$signReady) { ok in signDone(ok) }
+    }
+
+    private var panelContent: some View {
+        VStack(spacing: 0) {
+            if !showsCaption { commentHeading }
+            ScrollViewReader { proxy in
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 0) {
+                        if showsCaption {
+                            VStack(spacing: 0) {
+                                captionHeader
+                                commentHeading
+                            }
+                            .fixedSize(horizontal: false, vertical: true)
+                            .padding(.bottom, 8)
+                        }
+                        Group {
+                            if focusMiss {
+                                Text("这条评论已删除或暂不可见").font(.footnote).foregroundStyle(.themeTextSecondary)
+                                    .frame(maxWidth: .infinity)
+                            }
+                            ForEach(items) { c in
+                                VStack(alignment: .leading, spacing: 10) {
+                                    row(c, parent: nil)
+                                    if c.replies > 0 || !(replies[c.id] ?? []).isEmpty { replyBlock(c) }
+                                }
+                                .id(c.id)
+                            }
+                            if let error {
+                                Text(error).font(.caption).foregroundStyle(.themeTextSecondary)
+                                    .frame(maxWidth: .infinity)
+                            }
+                            if hasMore {
+                                ProgressView().frame(maxWidth: .infinity)
+                                    .onAppear { Task { await load() } }
+                            } else if items.isEmpty {
+                                Text("还没有评论").font(.footnote).foregroundStyle(.themeTextSecondary)
+                                    .frame(maxWidth: .infinity)
+                            }
+                        }
+                        .padding(.horizontal, 16)
+                        .padding(.trailing, trailingInset)
+                        .padding(.bottom, 16)
+                    }
+                    .scrollTargetLayout()
+                    .padding(.top, showsCaption ? 0 : 16)
+                }
+                .clipped()
+                .modifier(DYScrollTopObserver(atTop: $listAtTop))
+                .modifier(DYPanelDismissGesture(isAtTop: listAtTop, allowsSwipeRight: true, onClose: onClose))
+                .accessibilityIdentifier("douyin.comments.list")
+                .modifier(DYCommentTopTracker(ids: items.map(\.id), top: $topVisibleID, paused: restoringScroll))
+                .task(id: pendingRestoreID) {
+                    guard !showsCaption, let id = pendingRestoreID else { return }
+                    await restoreCommentPosition(proxy, to: id)
+                }
+                .scrollDismissesKeyboard(.interactively)
+                .simultaneousGesture(TapGesture().onEnded { if inputFocused, !replyAutoKeyboard { inputFocused = false } })
+                .onChange(of: highlight) { _, h in
+                    guard !showsCaption, let h else { return }
+                    withAnimation(.snappy) { proxy.scrollTo(h, anchor: .center) }
+                }
+            }
+            .id(showsCaption)
+            .transition(.identity)
+            .onChange(of: showsCaption) { _, expanded in
+                guard expanded else { return }
+                restoringScroll = false
+                pendingRestoreID = nil
+                listAtTop = true
+            }
+            VStack(spacing: 0) {
+                Divider()
+                inputBar
+            }
+            .fixedSize(horizontal: false, vertical: true)
+            .animation(composerAnimation, value: inputFocused)
+            .animation(composerAnimation, value: replyTo?.id)
+            .background(fillsPane ? Color.ddBackground : .clear)
+        }
+    }
+
+
+    private func saveCommentPosition() {
+        guard focus == nil, !items.isEmpty else { return }
+
+        let keep = { (c: DYComment) in !DYPendingSend.isLocal(c.id) }
+        DYCommentMemory.shared.put(aweme.id, .init(
+            items: items.filter(keep), cursor: cursor, hasMore: hasMore, total: total,
+            replies: replies.mapValues { $0.filter(keep) }, replyCursor: replyCursor, replyMore: replyMore,
+            digged: digged, diggShown: diggShown, topID: topVisibleID))
+        DYLiveModel.log("DDCOMMENTMEM save aweme=\(aweme.id.suffix(6)) n=\(items.count) top=\(topVisibleID?.suffix(6) ?? "-")")
+    }
+
+
+
+
+    private func restoreCommentPosition(_ proxy: ScrollViewProxy, to id: String) async {
+        defer {
+            if !Task.isCancelled {
+                restoringScroll = false
+                pendingRestoreID = nil
+            }
+        }
+        guard items.contains(where: { $0.id == id }) else { return }
+        var tx = Transaction()
+        tx.disablesAnimations = true
+        await Task.yield()
+        for interval in [80, 120, 0] {
+            guard !Task.isCancelled else { return }
+            withTransaction(tx) { proxy.scrollTo(id, anchor: .top) }
+            if interval > 0 { try? await Task.sleep(for: .milliseconds(interval)) }
+        }
+        DYLiveModel.log("DDCOMMENTMEM scrolled aweme=\(aweme.id.suffix(6)) to=\(id.suffix(6)) top_now=\(topVisibleID?.suffix(6) ?? "-")")
+    }
+
+    private func restoreUpstreamCommentPosition(_ proxy: ScrollViewProxy, to id: String?) {
+        guard let id, items.contains(where: { $0.id == id }) else { restoringScroll = false; return }
+        var tx = Transaction(); tx.disablesAnimations = true
+        DispatchQueue.main.async {
+            withTransaction(tx) { proxy.scrollTo(id, anchor: .top) }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) {
+                withTransaction(tx) { proxy.scrollTo(id, anchor: .top) }
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) {
+                    withTransaction(tx) { proxy.scrollTo(id, anchor: .top) }
+                    restoringScroll = false
+                    pendingRestoreID = nil
+                    DYLiveModel.log("DDCOMMENTMEM scrolled aweme=\(aweme.id.suffix(6)) to=\(id.suffix(6)) top_now=\(topVisibleID?.suffix(6) ?? "-")")
+                }
+            }
+        }
+    }
+
+    private func searchRelated(_ word: String) {
+        guard let openSearch else { relatedQuery = DYRelatedQuery(word: word); return }
+        onClose?()
+
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { openSearch(word) }
+    }
+
+    private var inputBar: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            if showAt {
+                atPanel
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
+            }
+            if let r = replyTo {
+                HStack {
+                    Text("回复 @\(r.name)").font(.caption).foregroundStyle(.themeTextSecondary).lineLimit(1)
+                    Spacer()
+                    Button { replyTo = nil; replyParent = nil; inputFocused = false } label: { Image(systemName: "xmark.circle.fill").font(.caption) }
+                        .buttonStyle(.plain).foregroundStyle(.themeTextSecondary)
+                }
+            }
+            if sendErr == Self.waitSignText {
+                DYSignWaitHint(bridge: bridge, color: theme.status.danger.color(for: scheme))
+                    .accessibilityIdentifier("douyin.comment.sendErr")
+            } else if let e = sendErr {
+                Text(e).font(.caption2)
+                    .foregroundStyle(e == Self.signDoneText ? theme.status.success.color(for: scheme) : theme.status.danger.color(for: scheme))
+                    .accessibilityIdentifier("douyin.comment.sendErr")
+            }
+            if imageLoading {
+                HStack(spacing: 8) {
+                    ProgressView().controlSize(.mini)
+                    Text("处理图片…").font(.caption2).foregroundStyle(.themeTextSecondary)
+                }
+            } else if let img = imageDraft {
+                ZStack(alignment: .topTrailing) {
+                    Image(uiImage: img.preview).resizable().scaledToFill()
+                        .frame(width: 64, height: 64)
+                        .clipShape(RoundedRectangle(cornerRadius: 8))
+                    Button { clearCommentImage() } label: {
+                        Image(systemName: "xmark.circle.fill").font(.body)
+                            .symbolRenderingMode(.palette).foregroundStyle(.white, .black.opacity(0.6))
+                    }
+                    .buttonStyle(.plain)
+                    .offset(x: 6, y: -6)
+                    .disabled(sending)
+                    .accessibilityLabel("移除图片")
+                    .accessibilityIdentifier("douyin.comment.image.remove")
+                }
+                .padding(.top, 6)
+                .accessibilityIdentifier("douyin.comment.image.preview")
+            }
+            HStack(spacing: 8) {
+                Button {
+                    showEmoji.toggle()
+                    showAt = false
+                    if showEmoji, emojis.isEmpty { Task { emojis = await bridge.emojiList() } }
+                } label: {
+                    Image(systemName: showEmoji ? "keyboard" : "face.smiling")
+                        .font(.body).foregroundStyle(showEmoji ? theme.accent.color(for: scheme) : .themeTextSecondary)
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("douyin.comment.emoji")
+                Button {
+                    showAt.toggle()
+                    showEmoji = false
+                    if showAt { Task { await loadFriends() } }
+                } label: {
+                    Image(systemName: "at").font(.body.weight(.medium))
+                        .foregroundStyle(showAt ? theme.accent.color(for: scheme) : .themeTextSecondary)
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("douyin.comment.at")
+                PhotosPicker(selection: $pickedPhoto, matching: .images, photoLibrary: .shared()) {
+                    Image(systemName: "photo").font(.body)
+                        .foregroundStyle(imageDraft != nil ? theme.accent.color(for: scheme) : .themeTextSecondary)
+                }
+                .buttonStyle(.plain)
+                .disabled(sending)
+                .accessibilityLabel("添加图片")
+                .accessibilityIdentifier("douyin.comment.image")
+                .onChange(of: pickedPhoto) { _, item in
+                    guard let item else { return }
+                    Task { await loadCommentImage(item) }
+                }
+                TextField(replyTo == nil ? "说点什么…" : "回复 \(replyTo!.name)", text: $draft, axis: .vertical)
+                    .lineLimit(1...4)
+                    .focused($inputFocused)
+                    .padding(.horizontal, 12).padding(.vertical, 8)
+                    .frame(minHeight: usesClassicComments ? 44 : nil)
+                    .background {
+                        if #available(iOS 26.0, *) {
+                            Capsule().fill(.clear).glassEffect(.regular.interactive(), in: .capsule)
+                        } else {
+                            Capsule().fill(.regularMaterial)
+                        }
+                    }
+                    .accessibilityIdentifier("douyin.comment.input")
+                if inputFocused {
+                    Button { inputFocused = false } label: {
+                        Image(systemName: "keyboard.chevron.compact.down").font(.body)
+                    }
+                    .buttonStyle(.plain)
+                    .foregroundStyle(.themeTextSecondary)
+                    .accessibilityLabel("收起键盘")
+                    .accessibilityIdentifier("douyin.comment.dismissKeyboard")
+                }
+                Button { Task { await send() } } label: {
+                    if sending { ProgressView().controlSize(.small) }
+                    else { Image(systemName: "paperplane.fill").font(.body.weight(.semibold)) }
+                }
+                .buttonStyle(.plain)
+                .foregroundStyle(hasCommentContent ? theme.accent.color(for: scheme) : Color.secondary)
+                .disabled(!hasCommentContent || sending || imageLoading)
+                .accessibilityIdentifier("douyin.comment.send")
+            }
+            if showEmoji {
+                if emojis.isEmpty {
+                    HStack(spacing: 8) {
+                        ProgressView().controlSize(.mini)
+                        Text("加载表情…").font(.caption2).foregroundStyle(.themeTextSecondary)
+                    }
+                    .frame(height: 60)
+                } else {
+                    ScrollView {
+                        LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 6), count: 8), spacing: 8) {
+                            ForEach(emojis) { e in
+                                Button { draft += e.displayName } label: {
+                                    CachedAsyncImage(url: e.url.flatMap(URL.init(string:))) { img in
+                                        img.resizable().scaledToFit()
+                                    } placeholder: { Color.clear }
+                                    .frame(width: 30, height: 30)
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+                        .padding(.vertical, 4)
+                    }
+                    .frame(height: 150)
+                    .accessibilityIdentifier("douyin.comment.emojis")
+                }
+            }
+        }
+        .padding(.horizontal, 12).padding(.top, usesClassicComments ? 6 : 8)
+        .padding(.bottom, usesClassicComments ? max(18, bottomSafeArea + 4) : 8)
+        .modifier(DYCommentInputDismissGesture())
+        .animation(composerAnimation, value: inputFocused)
+        .animation(composerAnimation, value: replyTo?.id)
+        .animation(composerAnimation, value: showAt)
+        .animation(composerAnimation, value: showEmoji)
+        .animation(composerAnimation, value: imageDraft != nil)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("douyin.comments.composer")
+        .task { await DYEmojiStore.shared.load(bridge: bridge) }
+        .task {
+            guard mySec == nil, let me = try? await bridge.selfProfile() else { return }
+            mySec = me.secUid; myName = me.name; myAvatar = me.avatar
+        }
+        .task { restoreDraft() }
+        .onChange(of: draft) { _, text in DYCommentDraftStore.save(currentDraftKey, text: text) }
+        .onChange(of: replyTo?.id) { _, _ in switchDraftTarget() }
+
+        .onChange(of: replyTo != nil, initial: true) { _, busy in DYTouchpadHold.shared.composing = busy }
+        .onDisappear { DYTouchpadHold.shared.composing = false }
+        .alert("这条可能已经发出去了", isPresented: Binding(get: { confirmResend != nil }, set: { if !$0 { confirmResend = nil } })) {
+            Button("仍要重发") { if let id = confirmResend { Task { await deliver(id) } }; confirmResend = nil }
+            Button("先不发", role: .cancel) { confirmResend = nil }
+        } message: { Text("抖音没给明确结果。重发前建议先下拉刷新看看评论区有没有这条，否则可能发两条。") }
+        .alert("删除这条评论？", isPresented: Binding(get: { deletingComment != nil }, set: { if !$0 { deletingComment = nil } })) {
+            Button("删除", role: .destructive) {
+                if let c = deletingComment { Task { await deleteComment(c, parent: deletingParent) } }
+                deletingComment = nil
+            }
+            Button("取消", role: .cancel) { deletingComment = nil }
+        } message: { Text("删除后找不回来。") }
+    }
+
+
+    private func loadFriends() async {
+        guard friends.isEmpty, !atLoading else { return }
+        atLoading = true
+        defer { atLoading = false }
+        do {
+            let r = try await bridge.followingUsers()
+            friends = r.items
+            atError = r.items.isEmpty ? "没拿到关注列表（可能未登录）" : nil
+        } catch {
+            atError = "关注列表加载失败：\(error.localizedDescription)"
+        }
+    }
+
+
+    @ViewBuilder
+    private var atPanel: some View {
+        let people: [DYFriend] = friends.isEmpty
+            ? atCandidates.map { DYFriend(name: $0.name, avatar: $0.avatar, secUid: $0.id) }
+            : friends
+
+        VStack(alignment: .leading, spacing: 4) {
+            if atLoading {
+                HStack(spacing: 6) {
+                    ProgressView().controlSize(.mini)
+                    Text("加载朋友…").font(.caption2).foregroundStyle(.themeTextSecondary)
+                }
+                .padding(.vertical, 8)
+            } else if people.isEmpty {
+                Text(atError ?? "没有可 @ 的人").font(.caption2).foregroundStyle(.themeTextSecondary)
+                    .padding(.vertical, 8)
+            } else {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(alignment: .top, spacing: 18) {
+                        ForEach(people, id: \.id) { u in
+                            Button {
+                                draft += "@\(u.name) "
+                                showAt = false
+                                inputFocused = true
+                            } label: {
+                                VStack(spacing: 5) {
+                                    CachedAsyncImage(url: u.avatar.flatMap(URL.init(string:))) { img in
+                                        img.resizable().scaledToFill()
+                                    } placeholder: { Color.primary.opacity(0.08) }
+                                    .frame(width: 50, height: 50).clipShape(Circle())
+                                    Text(u.name)
+                                        .font(.system(size: 11))
+                                        .foregroundStyle(.themeTextPrimary)
+                                        .lineLimit(1)
+                                        .frame(width: 56)
+                                }
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                    .padding(.horizontal, 2)
+                    .padding(.vertical, 6)
+                }
+                .frame(height: 92)
+            }
+        }
+        .padding(.top, 2)
+    }
+
+
+    private var atCandidates: [DYComment] {
+        var seen = Set<String>()
+        var out: [DYComment] = []
+        for c in items {
+            if seen.insert(c.name).inserted { out.append(c) }
+            for r in replies[c.id] ?? [] where seen.insert(r.name).inserted { out.append(r) }
+        }
+        return Array(out.prefix(30))
+    }
+
+
+    private var currentDraftKey: String {
+        DYCommentDraftStore.id(aweme.id, top: replyParent ?? replyTo?.id, to: replyParent == nil ? nil : replyTo?.id)
+    }
+
+
+    private func restoreDraft() {
+        draftKey = currentDraftKey
+        if draft.isEmpty, let saved = DYCommentDraftStore.load(currentDraftKey) { draft = saved }
+    }
+
+
+    private func switchDraftTarget() {
+        let key = currentDraftKey
+        guard key != draftKey else { return }
+        if let old = draftKey { DYCommentDraftStore.save(old, text: draft) }
+        draftKey = key
+        if let saved = DYCommentDraftStore.load(key) { draft = saved }
+    }
+
+    private var hasCommentContent: Bool {
+        !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || imageDraft != nil
+    }
+
+    private func clearCommentImage() {
+        pickedPhoto = nil; imageDraft = nil; imageUploaded = nil
+    }
+
+    private func loadCommentImage(_ item: PhotosPickerItem) async {
+        imageLoading = true
+        defer { imageLoading = false }
+        imageUploaded = nil
+        guard let raw = try? await item.loadTransferable(type: Data.self) else {
+            imageDraft = nil; pickedPhoto = nil
+            sendErr = "没能读取这张图片"
+            return
+        }
+        let prepared = await Task.detached(priority: .userInitiated) { DYCommentImagePrep.prepare(raw) }.value
+        guard pickedPhoto == item else { return }
+        if let prepared {
+            imageDraft = prepared; sendErr = nil
+        } else {
+            imageDraft = nil; pickedPhoto = nil
+            sendErr = "这张图片用不了（格式不支持或太大）"
+        }
+    }
+
+
+    private func send() async {
+        let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard hasCommentContent, !sending, !imageLoading else { return }
+
+        guard bridge.signReady || (DYNative.enabled && DYNative.writeEnabled && imageDraft == nil) else { waitForSigning(); return }
+
+        let top = replyParent ?? replyTo?.id
+        let to = replyParent == nil ? nil : replyTo?.id
+        let localID = DYPendingSend.prefix + UUID().uuidString
+        pending[localID] = DYPendingSend(text: text, imageDraft: imageDraft, uploaded: imageUploaded, top: top, replyTo: to,
+                                         replyTarget: replyTo, sentAt: Date().timeIntervalSince1970)
+        let local = DYComment(id: localID, text: text, name: myName ?? "我", avatar: myAvatar, digg: 0,
+                              time: Date().timeIntervalSince1970, replies: 0, ip: nil, sec: mySec,
+                              parent: top, replyTo: to)
+        if let top { replies[top, default: []].insert(local, at: 0) } else { items.insert(local, at: 0) }
+        DYCommentDraftStore.remove(currentDraftKey)
+        draft = ""; replyTo = nil; replyParent = nil; sendErr = nil
+        clearCommentImage()
+        inputFocused = false
+        await deliver(localID)
+    }
+
+    static let waitSignText = "等待签名完成才可以发送评论"
+    static let signDoneText = "签名完成，现在可以发送了"
+
+
+    private func signDone(_ ok: Bool) {
+        guard ok, sendErr == Self.waitSignText else { return }
+        sendErr = Self.signDoneText
+        Task { @MainActor in
+            try? await Task.sleep(for: .seconds(3))
+            if sendErr == Self.signDoneText { sendErr = nil }
+        }
+    }
+
+
+    private func waitForSigning() {
+        sendErr = Self.waitSignText
+        DYLiveModel.log("DDSIGN send-blocked waiting")
+        Task { await bridge.prepareSigning() }
+    }
+
+
+    private func deliver(_ localID: String) async {
+        guard var job = pending[localID] else { return }
+        guard bridge.signReady || (DYNative.enabled && DYNative.writeEnabled && job.imageDraft == nil) else { waitForSigning(); return }
+        job.state = .sending; pending[localID] = job
+        sending = true
+        defer { sending = false }
+        do {
+
+            var image: DYImageXUploadResult?
+            if let img = job.imageDraft {
+                if job.uploaded == nil {
+                    do { job.uploaded = try await bridge.uploadCommentImage(img.data, fileName: img.fileName, measured: img.measured) }
+                    catch { throw DYError.bad("图片没传上去：\(error.localizedDescription)") }
+                    pending[localID]?.uploaded = job.uploaded
+                }
+                image = job.uploaded
+            }
+            let c = try await bridge.publishComment(aweme.id, text: job.text, replyID: job.top,
+                                                    replyToReplyID: job.replyTo, image: image)
+            replaceLocal(localID, with: c, top: job.top)
+            pending[localID] = nil
+            if job.top == nil { total += 1 }
+        } catch is DYLoginExpired {
+            pending[localID]?.state = .failed("抖音拦下了这条（需要验证或暂时受限）")
+            sendErr = "抖音拦下了这次评论（需要验证或暂时受限）；评论留在列表里，处理后可点重发"
+            DYRelogin.start { showRelogin = true }
+        } catch let e as DYCommentUnconfirmed {
+            pending[localID]?.state = .unknown(e.message)
+        } catch {
+            pending[localID]?.state = .failed(error.localizedDescription)
+        }
+    }
+
+    private func replaceLocal(_ localID: String, with c: DYComment, top: String?) {
+        if let top, let i = replies[top]?.firstIndex(where: { $0.id == localID }) { replies[top]?[i] = c }
+        else if let i = items.firstIndex(where: { $0.id == localID }) { items[i] = c }
+    }
+
+    private func removeLocal(_ localID: String) {
+        guard let job = pending.removeValue(forKey: localID) else { return }
+        if let top = job.top { replies[top]?.removeAll { $0.id == localID } } else { items.removeAll { $0.id == localID } }
+    }
+
+
+    private func editLocal(_ localID: String) {
+        guard let job = pending[localID] else { return }
+        removeLocal(localID)
+        replyTo = job.replyTarget; replyParent = job.replyTarget == nil ? nil : (job.top == job.replyTarget?.id ? nil : job.top)
+        draft = job.text; imageDraft = job.imageDraft; imageUploaded = job.uploaded
+        inputFocused = true
+    }
+
+    @ViewBuilder
+    private func row(_ c: DYComment, parent: String?) -> some View {
+        if let job = pending[c.id] {
+            VStack(alignment: .leading, spacing: 6) {
+                rowBody(c).opacity(job.state == .sending ? 0.6 : 1)
+                pendingStatus(c.id, job)
+            }
+            .accessibilityIdentifier("douyin.comment.pending")
+        } else {
+            sentRow(c, parent: parent)
+        }
+    }
+
+    @ViewBuilder
+    private func pendingStatus(_ id: String, _ job: DYPendingSend) -> some View {
+        let danger = theme.status.danger.color(for: scheme)
+        HStack(spacing: 12) {
+            switch job.state {
+            case .sending:
+                ProgressView().controlSize(.mini)
+                Text("发送中…").foregroundStyle(.themeTextSecondary)
+            case .failed(let why):
+                Label("没发出去：\(why)", systemImage: "exclamationmark.circle.fill").foregroundStyle(danger).lineLimit(2)
+                Spacer(minLength: 4)
+                Button("重发") { Task { await deliver(id) } }.disabled(sending).accessibilityIdentifier("douyin.comment.retry")
+                Button("改一改") { editLocal(id) }
+                Button("删除", role: .destructive) { removeLocal(id) }
+            case .unknown(let why):
+                Label(why, systemImage: "questionmark.circle.fill").foregroundStyle(.themeTextSecondary).lineLimit(2)
+                Spacer(minLength: 4)
+                Button("仍要重发") { confirmResend = id }.disabled(sending).accessibilityIdentifier("douyin.comment.retry")
+                Button("删除", role: .destructive) { removeLocal(id) }
+            }
+        }
+        .font(.caption)
+        .buttonStyle(.borderless)
+        .padding(.leading, 42)
+    }
+
+    private func sentRow(_ c: DYComment, parent: String?) -> some View {
+        rowBody(c)
+            .contentShape(Rectangle())
+            .onTapGesture {
+                if inputFocused, replyTo?.id == c.id { inputFocused = false; return }
+                replyTo = c; replyParent = parent ?? c.parent
+                if replyAutoKeyboard { inputFocused = true }
+            }
+            .padding(highlight == c.id ? 6 : 0)
+            .background {
+                if highlight == c.id {
+                    RoundedRectangle(cornerRadius: 10).fill(theme.accent.color(for: scheme).opacity(0.16))
+                }
+            }
+            .accessibilityIdentifier(highlight == c.id ? "douyin.comment.focused" : "douyin.comment.row")
+            .contextMenu {
+                Button(translated[c.id] == nil ? "翻译" : "查看原文", systemImage: "character.bubble") {
+                    if translated[c.id] != nil { translated[c.id] = nil } else { Task { await translate(c) } }
+                }
+                .accessibilityIdentifier("douyin.comment.translate")
+                Button("复制", systemImage: "doc.on.doc") { UIPasteboard.general.string = c.text }
+                if canDelete(c) {
+                    Button("删除", systemImage: "trash", role: .destructive) {
+                        deletingParent = parent ?? c.parent
+                        deletingComment = c
+                    }
+                    .accessibilityIdentifier("douyin.comment.delete")
+                }
+            }
+    }
+
+
+    private func translate(_ c: DYComment) async {
+        do {
+            let t = try await bridge.translateComment(c)
+            translated[c.id] = t
+        } catch { DYLiveModel.log("DDCOMMENT translate err \(error.localizedDescription)") }
+    }
+
+
+    private func canDelete(_ c: DYComment) -> Bool {
+        guard !DYPendingSend.isLocal(c.id), let me = mySec, !me.isEmpty else { return false }
+        return c.sec == me || aweme.author.secUid == me
+    }
+
+
+    private func deleteComment(_ c: DYComment, parent: String?) async {
+        guard !deleteBusy else { return }
+        deleteBusy = true
+        defer { deleteBusy = false }
+        do {
+            switch try await bridge.deleteComment(c.id) {
+            case .ok:
+                if let parent, replies[parent]?.contains(where: { $0.id == c.id }) == true {
+                    replies[parent]?.removeAll { $0.id == c.id }
+                } else {
+                    items.removeAll { $0.id == c.id }
+                    replies[c.id] = nil
+                }
+                if replyTo?.id == c.id { replyTo = nil; replyParent = nil }
+                if total > 0 { total -= 1 }
+                sendErr = nil
+            case .notLoggedIn:
+                sendErr = "抖音未登录"
+            case .failed(let why):
+                sendErr = "没删掉：" + why
+            }
+        } catch {
+            sendErr = "没删掉：" + error.localizedDescription
+        }
+    }
+
+    private func rowBody(_ c: DYComment) -> some View {
+        HStack(alignment: .top, spacing: 10) {
+            CachedAsyncImage(url: c.avatar.flatMap(URL.init(string:))) { img in img.resizable().scaledToFill() }
+                placeholder: { Color.primary.opacity(0.08) }
+                .frame(width: 32, height: 32).clipShape(Circle())
+            VStack(alignment: .leading, spacing: 4) {
+                Text(c.name).font(.caption.weight(.semibold)).foregroundStyle(.themeTextSecondary)
+                if !c.text.isEmpty {
+                    DYEmojiStore.shared.rich(translated[c.id] ?? c.text).font(.subheadline).foregroundStyle(.themeTextPrimary)
+                        .fixedSize(horizontal: false, vertical: true)
+                    if translated[c.id] != nil {
+                        Text("已翻译 · 长按查看原文").font(.caption2).foregroundStyle(.themeTextSecondary)
+                            .accessibilityIdentifier("douyin.comment.translated")
+                    }
+                }
+                DYCommentMedia(comment: c)
+                HStack(spacing: 8) {
+                    Text(DYFormat.time(c.time))
+                    if let ip = c.ip, !ip.isEmpty { Text(ip) }
+                }
+                .font(.caption2).foregroundStyle(.themeTextSecondary)
+            }
+            Spacer(minLength: 4)
+            if !DYPendingSend.isLocal(c.id) { commentDigg(c) }
+        }
+    }
+
+    private func commentDigg(_ c: DYComment) -> some View {
+        let on = digged.contains(c.id)
+        let n = diggShown[c.id] ?? c.digg
+        return Button { Task { await toggleDigg(c) } } label: {
+            VStack(spacing: 2) {
+                Image(systemName: on ? "heart.fill" : "heart").font(.caption)
+                Text(DYFormat.count(max(0, n))).font(.caption2)
+            }
+            .foregroundStyle(on ? theme.status.danger.color(for: scheme) : Color.themeTextSecondary)
+            .frame(minWidth: 32, minHeight: 36)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier("douyin.comment.digg")
+    }
+
+    private func toggleDigg(_ c: DYComment) async {
+        let want = !digged.contains(c.id)
+        let before = diggShown[c.id] ?? c.digg
+        if want { digged.insert(c.id) } else { digged.remove(c.id) }
+        diggShown[c.id] = max(0, before + (want ? 1 : -1))
+        do {
+            switch try await bridge.diggComment(c.id, awemeID: aweme.id, like: want) {
+            case .ok:
+                break
+            case .notLoggedIn:
+                revertDigg(c, want: want, before: before)
+                sendErr = "抖音未登录"
+            case .failed(let why):
+                revertDigg(c, want: want, before: before)
+                sendErr = why
+            }
+        } catch {
+            revertDigg(c, want: want, before: before)
+            sendErr = error.localizedDescription
+        }
+    }
+
+    private func revertDigg(_ c: DYComment, want: Bool, before: Int) {
+        if want { digged.remove(c.id) } else { digged.insert(c.id) }
+        diggShown[c.id] = before
+    }
+
+    @ViewBuilder
+    private func replyBlock(_ c: DYComment) -> some View {
+        let got = replies[c.id] ?? []
+        VStack(alignment: .leading, spacing: 10) {
+            ForEach(got) { r in row(r, parent: c.id).id(r.id) }
+            if replyErr[c.id] != nil {
+                Button { replyErr[c.id] = nil; Task { await loadReplies(c) } } label: {
+                    Text("回复加载失败，点此重试").font(.caption).foregroundStyle(.themeTextSecondary)
+                }
+                .buttonStyle(.plain)
+                .padding(.top, 12)
+            } else if replies[c.id] == nil || (replyMore[c.id] ?? false) {
+                Button { Task { await loadReplies(c) } } label: {
+                    HStack(spacing: 6) {
+                        Rectangle().fill(Color.secondary.opacity(0.5)).frame(width: 18, height: 1)
+                        Text(replies[c.id] == nil ? "展开 \(c.replies) 条回复" : "展开更多回复")
+                        if replyLoading.contains(c.id) { ProgressView().controlSize(.mini) }
+                    }
+                    .font(.caption.weight(.medium)).foregroundStyle(.themeTextSecondary)
+                }
+                .buttonStyle(.plain)
+
+                .padding(.top, 12)
+                .accessibilityIdentifier("douyin.replies")
+            }
+        }
+        .padding(.leading, 42)
+    }
+
+
+    private func applyFocus(_ f: DYCommentFocus, page: [DYComment]) {
+
+
+
+        let top = f.parentCid ?? f.cid
+        var target: String?
+        if let head = page.first(where: { $0.id == top }) {
+            if f.parentCid != nil, let pinned = head.pinned, !pinned.isEmpty {
+                replies[top] = pinned
+                replyMore[top] = head.replies > pinned.count
+            }
+            target = (replies[top] ?? []).contains { $0.id == f.cid } ? f.cid : top
+        }
+        if target == nil || target == top, page.contains(where: { $0.id == f.cid }) { target = f.cid }
+
+
+
+        if target == nil, let owner = page.first(where: { ($0.pinned ?? []).contains { $0.id == f.cid } }), let pinned = owner.pinned {
+            replies[owner.id] = pinned
+            replyMore[owner.id] = owner.replies > pinned.count
+            target = f.cid
+        }
+        guard let target else {
+            focusMiss = true
+            DYLiveModel.log("DDFOCUS miss aweme=\(f.awemeID) cid=\(f.cid) parent=\(f.parentCid ?? "-")")
+            return
+        }
+        let head = page.first(where: { $0.id == top })
+        DYLiveModel.log("DDFOCUS hit aweme=\(f.awemeID) cid=\(f.cid) parent=\(f.parentCid ?? "-") target=\(target) pinned=\(head?.pinned?.count ?? 0) reply=\(f.startReply ? 1 : 0)")
+        if f.startReply, let c = page.first(where: { $0.id == target }) ?? replies[top]?.first(where: { $0.id == target }) {
+            replyTo = c
+            replyParent = target == top ? nil : top
+            inputFocused = true
+        }
+        Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(250))
+            highlight = target
+            try? await Task.sleep(for: .seconds(6))
+            withAnimation(.easeOut(duration: 0.8)) { if highlight == target { highlight = nil } }
+        }
+    }
+
+    private func loadReplies(_ c: DYComment) async {
+        guard !replyLoading.contains(c.id) else { return }
+        replyLoading.insert(c.id)
+        defer { replyLoading.remove(c.id) }
+        do {
+            let r = try await bridge.fetchReplies(aweme.id, commentID: c.id, cursor: replyCursor[c.id] ?? 0)
+            DYLiveModel.log("DDREPLY cid=\(c.id) n=\(r.items.count) first=\(r.items.first?.text ?? "-")")
+            let seen = Set((replies[c.id] ?? []).map(\.id))
+            replies[c.id, default: []].append(contentsOf: r.items.filter { !seen.contains($0.id) })
+            replyCursor[c.id] = r.cursor
+            replyMore[c.id] = r.hasMore && !r.items.isEmpty
+            replyErr[c.id] = nil
+        } catch {
+            DYLiveModel.log("DDREPLY cid=\(c.id) error=\(error)")
+            replyErr[c.id] = "回复加载失败：\(error.localizedDescription)"
+        }
+    }
+
+    private func load() async {
+        if items.isEmpty, focus == nil, !restoredFromMemory, let m = DYCommentMemory.shared.take(aweme.id) {
+
+            restoredFromMemory = true
+            items = m.items; cursor = m.cursor; hasMore = m.hasMore; total = m.total
+            replies = m.replies; replyCursor = m.replyCursor; replyMore = m.replyMore
+            digged = m.digged; diggShown = m.diggShown
+            topVisibleID = m.topID
+            if !showsCaption, let t = m.topID, t != m.items.first?.id {
+                restoringScroll = true
+                pendingRestoreID = t
+            }
+            DYLiveModel.log("DDCOMMENTMEM restore aweme=\(aweme.id.suffix(6)) n=\(m.items.count) top=\(m.topID?.suffix(6) ?? "-")")
+            return
+        }
+        guard !loading, hasMore else { return }
+        loading = true
+        defer { loading = false }
+        do {
+            let first = cursor == 0 && items.isEmpty
+            let ins = first ? focus.map { f in [f.parentCid, f.cid].compactMap { $0 }.joined(separator: ",") } : nil
+            let r = try await bridge.fetchComments(aweme.id, cursor: cursor, insert: ins)
+            let seen = Set(items.map(\.id))
+            items.append(contentsOf: r.items.filter { !seen.contains($0.id) })
+            if let f = focus, first { applyFocus(f, page: r.items) }
+            for c in r.items where c.userDigged == 1 { digged.insert(c.id) }
+            cursor = r.cursor
+            hasMore = r.hasMore && !r.items.isEmpty
+            total = max(total, r.total, aweme.stats.comment)
+            error = nil
+            #if DEBUG
+            if ProcessInfo.processInfo.environment["RETIK_AUTOREPLY"] == "1", let c = items.first(where: { $0.replies > 0 }), replies[c.id] == nil {
+                Task { await loadReplies(c) }
+            }
+            #endif
+        } catch {
+            self.error = error.localizedDescription
+            hasMore = false
+        }
+    }
+}
+
+
+
+
+enum DYCommentEmoji {
+    static let all: [String] = [
+        "😀", "😄", "😁", "😂", "🤣", "😊", "😍", "🥰",
+        "😘", "😎", "🤩", "🥳", "😏", "😅", "😅", "🙃",
+        "😢", "😭", "😤", "😡", "🤬", "😱", "😨", "😰",
+        "🤔", "🤨", "😐", "😑", "🙄", "😴", "🥱", "🤯",
+        "😳", "🥺", "😬", "🤐", "🤫", "🤭", "😷", "🤒",
+        "👍", "👎", "👏", "🙏", "💪", "🤝", "👌", "✌️",
+        "👊", "🫶", "❤️", "💔", "🔥", "🎉", "🎊", "💯",
+        "⭐", "✨", "🌹", "🌸", "🍺", "🍻", "☕", "🧋",
+        "🍜", "🍚", "🍗", "🍰", "🎮", "⚽", "🏀", "🚀",
+        "💰", "🎁", "🐶", "🐱", "🐼", "🦁", "🐸", "🦄"
+    ]
+}
+
+
+
+
+struct DYCommentMedia: View {
+    let comment: DYComment
+    @State private var viewer: DYCommentViewerTarget?
+
+    private var pics: [DYCommentImage] { comment.images ?? [] }
+
+    var body: some View {
+
+        content.dyPhotoViewer(Binding(
+            get: { viewer.map { t in DYPhotoViewerTarget(urls: t.images.compactMap { URL(string: $0.full) }, start: t.start) } },
+            set: { if $0 == nil { viewer = nil } }))
+    }
+
+    private var content: some View {
+        VStack(alignment: .leading, spacing: 6) { media }
+    }
+
+    @ViewBuilder
+    private var media: some View {
+        if let s = comment.sticker {
+
+            thumb(s, maxSide: 96)
+                .onTapGesture { viewer = DYCommentViewerTarget(images: [s], start: 0) }
+                .accessibilityIdentifier("douyin.comment.sticker")
+        }
+        if !pics.isEmpty {
+            HStack(spacing: 6) {
+                ForEach(Array(pics.prefix(3).enumerated()), id: \.offset) { i, img in
+                    thumb(img, maxSide: pics.count == 1 ? 160 : 96)
+                        .overlay(alignment: .bottomTrailing) {
+                            if i == 2, pics.count > 3 {
+                                Text("+\(pics.count - 3)").font(.caption.weight(.bold)).foregroundStyle(.white)
+                                    .padding(4).background(.black.opacity(0.55), in: RoundedRectangle(cornerRadius: 4))
+                                    .padding(4)
+                            }
+                        }
+                        .onTapGesture { viewer = DYCommentViewerTarget(images: pics, start: i) }
+                }
+            }
+            .accessibilityIdentifier("douyin.comment.images")
+        }
+    }
+
+    private func thumb(_ img: DYCommentImage, maxSide: CGFloat) -> some View {
+        let ratio = (img.w > 0 && img.h > 0) ? img.w / img.h : 1
+        let w = ratio >= 1 ? maxSide : maxSide * ratio
+        let h = ratio >= 1 ? maxSide / ratio : maxSide
+        return CachedAsyncImage(url: URL(string: img.thumb)) { i in i.resizable().scaledToFill() }
+            placeholder: { Color.primary.opacity(0.08) }
+            .frame(width: max(w, 44), height: max(h, 44))
+            .clipShape(RoundedRectangle(cornerRadius: 6))
+            .contentShape(Rectangle())
+    }
+}
+
+struct DYCommentViewerTarget: Identifiable {
+    let id = UUID()
+    let images: [DYCommentImage]
+    let start: Int
+}
+
+struct DYCommentImageViewer: View {
+    let target: DYCommentViewerTarget
+    @Environment(\.dismiss) private var dismiss
+    @State private var page = 0
+
+    var body: some View {
+        ZStack(alignment: .topTrailing) {
+            Color.ddBackground.ignoresSafeArea()
+            TabView(selection: $page) {
+                ForEach(Array(target.images.enumerated()), id: \.offset) { i, img in
+                    CachedAsyncImage(url: URL(string: img.full)) { v in v.resizable().scaledToFit() }
+                        placeholder: { ProgressView().tint(.white) }
+                        .tag(i)
+                }
+            }
+            .tabViewStyle(.page(indexDisplayMode: target.images.count > 1 ? .always : .never))
+            .ignoresSafeArea()
+            .onTapGesture { dismiss() }
+            Button { dismiss() } label: {
+                Image(systemName: "xmark").font(.headline.weight(.semibold)).foregroundStyle(.white)
+                    .frame(width: 44, height: 44).background(Circle().fill(.black.opacity(0.4)))
+            }
+            .padding(16)
+            .accessibilityIdentifier("douyin.comment.viewer.close")
+        }
+        .dyEdgeBack { dismiss() }
+        .onAppear { page = target.start }
+    }
+}
+
+private struct DYTopChromeFrameKey: PreferenceKey {
+    static var defaultValue: CGRect { .zero }
+    static func reduce(value: inout CGRect, nextValue: () -> CGRect) {
+        let next = nextValue()
+        if next.maxY > value.maxY { value = next }
+    }
+}
+
+#if DEBUG
+extension DYFeedModel {
+    static var hashtagFixtures: [DYAweme] {
+        let grid = ProcessInfo.processInfo.environment["RETIK_GRID_FIXTURE"] == "1"
+        let offlineFixture = ProcessInfo.processInfo.environment["RETIK_OFFLINE_FIXTURE_URL"]
+        let playable = ProcessInfo.processInfo.environment["RETIK_PLAYBACK_FIXTURE"] == "1" || offlineFixture != nil
+        let regionFixture = ProcessInfo.processInfo.environment["RETIK_REGION_FIXTURE"] == "1"
+        let video = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("search-playback-fixture.mp4")
+        return [("hashtag-cat", "日常 #猫咪 #旅行\n" + String(repeating: "这段简介用于检查展开后的标签点击与换行。", count: 8) + " #摄影"),
+         ("hashtag-travel", "周末记录 #旅行"),
+         ("hashtag-plain", "这是一段没有标签的普通简介，提到猫咪也不会被屏蔽。")].map { id, text in
+            let portrait = offlineFixture != nil && id == "hashtag-travel"
+            var item = DYAweme(id: regionFixture && id == "hashtag-travel" ? "7707976793810111778" : id,
+                    desc: text, width: playable ? (portrait ? 360 : 640) : 1080,
+                    height: playable ? (portrait ? 640 : 360) : 1920, duration: playable ? 60 : 0,
+                    play: offlineFixture ?? (playable ? video.absoluteString : nil),
+                    cover: nil, images: grid ? ["data:image/svg+xml,%3Csvg xmlns=%27http://www.w3.org/2000/svg%27 width=%271%27 height=%271%27/%3E"] : [], author: .init(name: "标签功能测试", avatar: nil, secUid: nil),
+                    stats: .init(digg: 0, comment: 0, collect: 0, share: 0), music: "",
+                    userDigged: nil, isCollect: nil, publishedAt: 1,
+                    hashtagNames: id == "hashtag-cat" ? ["猫咪", "旅行", "摄影", "美食", "科技", "自然", "城市漫步", "运动"] : nil)
+            if regionFixture {
+                item.publicationCityCode = id == "hashtag-cat" ? "440300" : id == "hashtag-plain" ? "2197820" : nil
+                item.publicationCountry = id == "hashtag-cat" ? "CN" : id == "hashtag-plain" ? "FJ" : nil
+                item.aiDeclaration = "作者声明：内容由 AI 生成"
+            }
+            return item
+        }
+    }
+}
+#endif
+
+
+
+@MainActor
+extension DYFeedModel {
+
+
+    func prepareRefresh(_ bridge: DouyinBridge, excludingCurrentItems: Bool = true) async throws -> DYFeedModel {
+        while excludingCurrentItems, loading { try await Task.sleep(for: .milliseconds(100)) }
+        try Task.checkCancellation()
+        let previous = Set(items.map(\.id))
+        let replacement = DYFeedModel(defaults: defaults)
+        replacement.screenWide = screenWide
+        await replacement.loadMore(bridge)
+        try Task.checkCancellation()
+        if excludingCurrentItems {
+            replacement.items.removeAll { previous.contains($0.id) }
+            replacement.pool.removeAll { previous.contains($0.id) }
+        }
+        return replacement
+    }
+
+    func replaceRecommendations(with replacement: DYFeedModel) {
+        guard !replacement.items.isEmpty else { return }
+        reset()
+        items = replacement.items
+        pool = replacement.pool
+        liked.formUnion(replacement.liked)
+        collected.formUnion(replacement.collected)
+    }
+
+    func recoverOnline(with replacement: DYFeedModel, keeping local: DYAweme?, excluding consumed: Set<String>) -> DYAweme? {
+        var seen = consumed
+        let fresh = replacement.items.filter { !failedRecommendationIDs.contains($0.id) && seen.insert($0.id).inserted }
+        guard let first = local ?? fresh.first, !fresh.isEmpty else { return nil }
+
+        items = (local.map { [$0] } ?? []) + fresh
+        pool = replacement.pool.filter { !failedRecommendationIDs.contains($0.id) && seen.insert($0.id).inserted }
+        liked.formUnion(replacement.liked)
+        collected.formUnion(replacement.collected)
+        hasMore = replacement.hasMore
+        error = nil
+        offlinePlayback = false
+        return first
+    }
+
+    func toggleLike(_ id: String, force: Bool?, bridge: DouyinBridge) {
+        let has = self.liked.contains(id)
+        let want = force ?? !has
+        guard want != has else { return }
+        if want { self.liked.insert(id) } else { self.liked.remove(id) }
+        Task {
+            do {
+                switch try await bridge.digg(id, like: want) {
+                case .ok:
+                    break
+                case .notLoggedIn:
+                    await MainActor.run {
+                        if want { self.liked.remove(id) } else { self.liked.insert(id) }
+                        self.showToast("抖音未登录：菜单 → 网页版 / 登录")
+                    }
+                case .failed(let why):
+                    await MainActor.run {
+                        if want { self.liked.remove(id) } else { self.liked.insert(id) }
+                        self.showToast("点赞失败：\(why)")
+                    }
+                }
+            } catch {
+                #if DEBUG
+                ddWrite("DDACT digg ERROR \(error)")
+                #endif
+                await MainActor.run {
+                    if want { self.liked.remove(id) } else { self.liked.insert(id) }
+                    self.showToast("点赞失败：\(error.localizedDescription)")
+                }
+            }
+        }
+    }
+    func toggleCollect(_ id: String, bridge: DouyinBridge) {
+        let has = self.collected.contains(id)
+        let want = !has
+        if want { self.collected.insert(id) } else { self.collected.remove(id) }
+        Task {
+            do {
+                switch try await bridge.favorite(id, add: want) {
+                case .ok:
+                    await MainActor.run {
+                        if want { DYCollectPrompt.shared.show(id, owner: .feed) } else { self.showToast("已取消收藏") }
+                    }
+                case .notLoggedIn:
+                    await MainActor.run {
+                        if want { self.collected.remove(id) } else { self.collected.insert(id) }
+                        self.showToast("抖音未登录：菜单 → 网页版 / 登录")
+                    }
+                case .failed(let why):
+                    await MainActor.run {
+                        if want { self.collected.remove(id) } else { self.collected.insert(id) }
+                        self.showToast("收藏失败：\(why)")
+                    }
+                }
+            } catch {
+                #if DEBUG
+                ddWrite("DDACT fav ERROR \(error)")
+                #endif
+                await MainActor.run {
+                    if want { self.collected.remove(id) } else { self.collected.insert(id) }
+                    self.showToast("收藏失败：\(error.localizedDescription)")
+                }
+            }
+        }
+    }
+
+    func noteCurrent(_ id: String, positions: [String: Double]) {
+        handoffCurrentID = id
+        handoffPositions = positions
+    }
+
+
+    func handoff() -> (currentID: String, positions: [String: Double])? {
+        guard let id = handoffCurrentID, items.contains(where: { $0.id == id }) else { return nil }
+        var positions = handoffPositions
+        if DDNowPlaying.id == id, DDNowPlaying.time.isFinite { positions[id] = max(0, DDNowPlaying.time) }
+        return (id, positions)
+    }
+
+
+
+    func restoreForLaunch() -> (currentID: String?, positions: [String: Double])? {
+
+        Task { await DYVideoCache.shared.purgeWatched() }
+        DispatchQueue.global(qos: .utility).async { DYStreamStore.shared.trim() }
+        var result: (currentID: String?, positions: [String: Double])?
+
+
+
+        if items.isEmpty {
+            let cached = DYVideoCache.pendingSnapshot()
+            if !cached.isEmpty {
+                seedPool(cached)
+
+
+                let strict = fill(6)
+                if strict < 6 { fill(6 - strict, relaxed: true) }
+                markAccountState(cached)
+                result = (items.first?.id, [:])
+                DYLiveModel.log("DDCACHE 启动从缓存起播 n=\(items.count)/\(cached.count)")
+            }
+        }
+        seedPool(DYVideoCache.pendingSnapshot())
+        return result
+    }
+
+    private func markAccountState(_ list: [DYAweme]) {
+        for a in list {
+            if a.userDigged == 1 { liked.insert(a.id) }
+            if a.isCollect == 1 { collected.insert(a.id) }
+        }
+    }
+
+    func showToast(_ s: String) {
+        self.toast = s
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2.2) { [weak self] in
+            guard let self else { return }
+            if self.toast == s { self.toast = nil }
+        }
+    }
+
+    static let refreshingToast = "正在刷新视频…"
+
+    func showRefreshingToast() {
+        if toast != Self.refreshingToast { toast = Self.refreshingToast }
+    }
+
+    func endRefreshingToast() {
+        if toast == Self.refreshingToast { toast = nil }
+    }
+}
+
+
+private struct DYFitCornerGlyph: Shape {
+    var inward: Bool
+    func path(in rect: CGRect) -> Path {
+        var p = Path()
+        let a = rect.width * 0.17, b = rect.width * 0.83
+        let leg = rect.width * 0.29
+        if inward {
+            p.move(to: CGPoint(x: a, y: a + leg)); p.addLine(to: CGPoint(x: a + leg, y: a + leg)); p.addLine(to: CGPoint(x: a + leg, y: a))
+            p.move(to: CGPoint(x: b, y: b - leg)); p.addLine(to: CGPoint(x: b - leg, y: b - leg)); p.addLine(to: CGPoint(x: b - leg, y: b))
+        } else {
+            p.move(to: CGPoint(x: a, y: a + leg)); p.addLine(to: CGPoint(x: a, y: a)); p.addLine(to: CGPoint(x: a + leg, y: a))
+            p.move(to: CGPoint(x: b - leg, y: b)); p.addLine(to: CGPoint(x: b, y: b)); p.addLine(to: CGPoint(x: b, y: b - leg))
+        }
+        return p
+    }
+}
+
+
+
+@MainActor
+final class DYCommentMemory {
+    static let shared = DYCommentMemory()
+    struct Entry {
+        var items: [DYComment]; var cursor: Int; var hasMore: Bool; var total: Int
+        var replies: [String: [DYComment]]; var replyCursor: [String: Int]; var replyMore: [String: Bool]
+        var digged: Set<String>; var diggShown: [String: Int]
+        var topID: String?
+    }
+    private var store: [String: Entry] = [:]
+    private var order: [String] = []
+    private let limit = 20
+
+    func put(_ id: String, _ e: Entry) {
+        store[id] = e
+        order.removeAll { $0 == id }; order.append(id)
+        while order.count > limit { store[order.removeFirst()] = nil }
+    }
+
+    func take(_ id: String) -> Entry? { store[id] }
+}
+
+
+struct DYCommentTopTracker: ViewModifier {
+    let ids: [String]
+    @Binding var top: String?
+
+    var paused = false
+    func body(content: Content) -> some View {
+        if #available(iOS 18.0, *) {
+            content.onScrollTargetVisibilityChange(idType: String.self, threshold: 0.01) { visible in
+                guard !paused else { return }
+
+                let set = Set(visible)
+                if let first = ids.first(where: { set.contains($0) }) { top = first }
+            }
+        } else {
+            content
+        }
+    }
+}
+
+
+struct DYSignWaitHint: View {
+    @ObservedObject var bridge: DouyinBridge
+    let color: Color
+    var body: some View {
+        TimelineView(.periodic(from: .now, by: 1)) { ctx in
+            HStack(spacing: 5) {
+                ProgressView().controlSize(.mini)
+                Text(Self.text(left: bridge.signSecondsLeft(now: ctx.date)))
+                    .font(.caption2).foregroundStyle(color)
+                    .monospacedDigit()
+            }
+        }
+        .accessibilityElement(children: .combine)
+    }
+
+    static func text(left: Int?) -> String {
+        if let left { return "等待签名完成才可以发送评论，约 \(left) 秒后再点发送" }
+        return "等待签名完成才可以发送评论，马上就好"
+    }
+}
+
+
+
+private struct DDRingArc: UIViewRepresentable {
+    let fraction: Double
+    let color: UIColor
+    let lineWidth: CGFloat
+    func makeUIView(context: Context) -> DDRingArcView { DDRingArcView() }
+    func updateUIView(_ v: DDRingArcView, context: Context) {
+        v.shape.strokeColor = color.cgColor
+        v.shape.lineWidth = lineWidth
+        v.set(fraction)
+    }
+}
+
+final class DDRingArcView: UIView {
+    let shape = CAShapeLayer()
+    private var last: Double = -1
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        isUserInteractionEnabled = false
+        isAccessibilityElement = false
+        accessibilityElementsHidden = true
+        backgroundColor = .clear
+        shape.fillColor = UIColor.clear.cgColor
+        shape.lineCap = .round
+        shape.strokeStart = 0
+        shape.strokeEnd = 0
+        layer.addSublayer(shape)
+    }
+    required init?(coder: NSCoder) { fatalError() }
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        CATransaction.begin(); CATransaction.setDisableActions(true)
+        shape.frame = bounds
+        let r = min(bounds.width, bounds.height) / 2
+
+        shape.path = UIBezierPath(arcCenter: CGPoint(x: bounds.midX, y: bounds.midY), radius: r,
+                                  startAngle: -.pi / 2, endAngle: 1.5 * .pi, clockwise: true).cgPath
+        CATransaction.commit()
+    }
+    func set(_ f: Double) {
+        let v = CGFloat(max(0, min(1, f)))
+        guard Double(v) != last else { return }
+
+        let back = last >= 0 && Double(v) < last
+        last = Double(v)
+        CATransaction.begin()
+        if back { CATransaction.setDisableActions(true) }
+        else { CATransaction.setAnimationDuration(0.25); CATransaction.setAnimationTimingFunction(CAMediaTimingFunction(name: .linear)) }
+        shape.strokeEnd = v
+        CATransaction.commit()
+    }
+}

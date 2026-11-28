@@ -1,0 +1,4494 @@
+
+
+
+import SwiftUI
+import WebKit
+import CryptoKit
+
+struct DYCachedNoticePage: Codable, Equatable {
+    var items: [DYNotice] = []
+    var maxTime = 0
+    var hasMore = true
+}
+
+
+@MainActor
+final class DYMessageCache: ObservableObject {
+    static let shared = DYMessageCache()
+
+    @Published var selectedChat: DYConversationRow?
+
+    @Published var directRouteID: String?
+
+    @Published var strangerRows: [DYConversationRow] = []
+    @Published var strangerUnread: Int?
+
+    @Published var unfollowedRows: [DYConversationRow] = []
+
+    @Published var follow: [String: Int] = [:]
+
+    @Published var follower: [String: Int] = [:]
+    private var followChecked = Set<String>()
+
+
+
+
+
+    func followsMe(_ row: DYConversationRow) -> Bool {
+        guard row.kind == 1, let sec = row.sec, !sec.isEmpty else { return false }
+        return (follower[sec] ?? 0) > 0 || follow[sec] == 2
+    }
+
+    func relationLabel(_ row: DYConversationRow) -> DYRelationLabel? {
+        guard row.kind == 1, let sec = row.sec, !sec.isEmpty else { return nil }
+
+        let label = DYRelationLabel.from(follow: follow[sec], follower: follower[sec])
+        return label == .mutual ? label : nil
+    }
+
+    @Published private(set) var hiddenConversations: [String: DYConversationRow] = [:]
+
+    func hide(_ row: DYConversationRow) {
+        hiddenConversations[row.id] = row
+        persistHiddenConversations()
+    }
+    func unhide(_ id: String) {
+        guard hiddenConversations.removeValue(forKey: id) != nil else { return }
+        persistHiddenConversations()
+    }
+    func reconcileHiddenConversations(_ rows: [DYConversationRow]) {
+        let restored = rows.filter { row in
+            hiddenConversations[row.id].map { row.hasNewMessage(since: $0) } ?? false
+        }
+        guard !restored.isEmpty else { return }
+        for row in restored { hiddenConversations.removeValue(forKey: row.id) }
+        persistHiddenConversations()
+    }
+    private func persistHiddenConversations() {
+        snapshot.hiddenConversations = hiddenConversations
+        save()
+    }
+
+    func isUnfollowed(_ row: DYConversationRow) -> Bool {
+        guard !row.stranger, row.kind == 1, let sec = row.sec, !sec.isEmpty else { return false }
+        return follow[sec] == 0
+    }
+
+
+    func applyFollow(_ pairs: [String: (follow: Int, follower: Int?)]) {
+        guard !pairs.isEmpty else { return }
+        for (sec, v) in pairs {
+            follow[sec] = v.follow
+            if let f = v.follower { follower[sec] = f }
+            followChecked.insert(sec)
+        }
+        snapshot.follow = follow; snapshot.follower = follower; save()
+        DYLiveModel.log("DDSTRANGER follow via=im-user-info n=\(pairs.count) unfollowed=\(pairs.values.filter { $0.follow == 0 }.count) fans=\(pairs.values.filter { ($0.follower ?? 0) > 0 }.count)")
+    }
+
+
+    func resolveFollow(_ secs: [String]) async {
+        let need = Array(Set(secs.filter { !$0.isEmpty && !followChecked.contains($0) }))
+        guard !need.isEmpty, let web = chatModel.web else { return }
+        let account = scope
+        need.forEach { followChecked.insert($0) }
+        let js = """
+        const out = {};
+        await Promise.all(secs.map(async s => {
+          try {
+            const r = await fetch('/aweme/v1/web/user/profile/other/?device_platform=webapp&aid=6383&sec_user_id=' + encodeURIComponent(s), { credentials: 'include' });
+            const u = (JSON.parse(await r.text()) || {}).user || {};
+            if (typeof u.follow_status === 'number') out[s] = [u.follow_status, typeof u.follower_status === 'number' ? u.follower_status : -1];
+          } catch (e) {}
+        }));
+        return JSON.stringify(out);
+        """
+        guard let str = try? await web.callAsyncJavaScript(js, arguments: ["secs": need], contentWorld: .page) as? String,
+              let d = str.data(using: .utf8),
+              let pairs = try? JSONDecoder().decode([String: [Int]].self, from: d) else {
+            if scope == account { need.forEach { followChecked.remove($0) } }
+            return
+        }
+        guard scope == account else { return }
+        if pairs.count >= 5, pairs.values.allSatisfy({ $0.first == 0 && ($0.count < 2 || $0[1] <= 0) }) {
+            need.forEach { followChecked.remove($0) }
+            DYLiveModel.log("DDSTRANGER follow suspicious all-zero n=\(pairs.count) → 丢弃（多半是登录失效或被限流）")
+            return
+        }
+        let m = pairs.compactMapValues { $0.first }
+        let fm = pairs.compactMapValues { $0.count > 1 && $0[1] >= 0 ? $0[1] : nil }
+        need.filter { m[$0] == nil }.forEach { followChecked.remove($0) }
+        follow.merge(m) { _, new in new }
+        follower.merge(fm) { _, new in new }
+        snapshot.follow = follow; snapshot.follower = follower; save()
+        DYLiveModel.log("DDSTRANGER follow resolved=\(m.count) unfollowed=\(m.values.filter { $0 == 0 }.count) fans=\(fm.values.filter { $0 > 0 }.count)")
+    }
+    struct Snapshot: Codable {
+
+        var v: Int = 1
+
+
+        static let currentV = 4
+        var pages: [String: DYCachedNoticePage] = [:]
+        var counts: [Int: Int] = [:]
+        var friends: [DYFriend] = []
+        var conversations: [DYConversationRow] = []
+        var follow: [String: Int]?
+        var follower: [String: Int]?
+        var friendCursor: String?
+        var friendHasMore: Bool?
+        var hiddenConversations: [String: DYConversationRow]?
+    }
+    var snapshot = { var s = Snapshot(); s.v = Snapshot.currentV; return s }()
+    let chatModel = DouyinWebModel()
+    private var retainedChatWeb: WKWebView?
+    @Published private(set) var scope = ""
+
+    @Published private(set) var scopeGeneration = 0
+
+    @Published private(set) var hasSession = false
+    var accountScope: String { scope }
+    private var refreshing = Set<String>()
+    private var friendsRefreshing = Set<String>()
+    private var lastSavedData: Data?
+    private var file: URL? {
+        #if DEBUG
+        if DYMessageFixture.enabled { return nil }
+        #endif
+        guard !scope.isEmpty else { return nil }
+        return FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first?
+            .appendingPathComponent("message-cache-v3", isDirectory: true).appendingPathComponent(scope + ".json")
+    }
+    private var scopeCheckedAt = Date.distantPast
+
+
+    static func scope(of cookies: [HTTPCookie]) -> String {
+        let identity = cookies.filter { $0.domain.hasSuffix("douyin.com") && ["sessionid", "sessionid_ss", "uid_tt"].contains($0.name) }
+            .sorted { $0.name < $1.name }.map { $0.name + "=" + $0.value }.joined(separator: "|")
+        return SHA256.hash(data: Data((identity.isEmpty ? "guest" : identity).utf8)).map { String(format: "%02x", $0) }.joined()
+    }
+
+
+
+    static func purge(scope: String) {
+        guard !scope.isEmpty else { return }
+        let fm = FileManager.default
+        let support = fm.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+        let caches = fm.urls(for: .cachesDirectory, in: .userDomainMask)[0]
+        try? fm.removeItem(at: support.appendingPathComponent("message-cache-v3/\(scope).json"))
+        try? fm.removeItem(at: support.appendingPathComponent("people-cache-v1/\(scope).json"))
+        let chats = caches.appendingPathComponent("native-chat", isDirectory: true)
+        let prefix = scope.replacingOccurrences(of: "[^A-Za-z0-9_]", with: "_", options: .regularExpression) + "_"
+        for f in (try? fm.contentsOfDirectory(atPath: chats.path)) ?? [] where f.hasPrefix(prefix) {
+            try? fm.removeItem(at: chats.appendingPathComponent(f))
+        }
+        try? fm.removeItem(at: caches.appendingPathComponent("im-users.json"))
+        try? fm.removeItem(at: caches.appendingPathComponent("native-chat-img", isDirectory: true))
+        try? fm.removeItem(at: caches.appendingPathComponent("dd-chat-images", isDirectory: true))
+        DYLiveModel.log("DDACCOUNT purge caches scope=\(scope.prefix(6))")
+    }
+
+    func invalidateScope() { scopeCheckedAt = .distantPast }
+
+    func prepare() async {
+        #if DEBUG
+        if DYMessageFixture.enabled {
+            if scope != DYMessageFixture.scope {
+                scope = DYMessageFixture.scope
+                snapshot = Snapshot()
+                selectedChat = nil; strangerRows = []; strangerUnread = nil; unfollowedRows = []
+                follow = [:]; follower = [:]; followChecked = []; hiddenConversations = [:]
+            }
+            return
+        }
+        #endif
+
+
+        if !scope.isEmpty, Date().timeIntervalSince(scopeCheckedAt) < 300 {
+            DYPeopleCache.shared.activate(scope: scope)
+            return
+        }
+        defer { scopeCheckedAt = Date() }
+        let cookies: [HTTPCookie] = await withCheckedContinuation { continuation in
+            WKWebsiteDataStore.default().httpCookieStore.getAllCookies { continuation.resume(returning: $0) }
+        }
+        let next = Self.scope(of: cookies)
+        hasSession = next != Self.scope(of: [])
+        guard next != scope else { DYPeopleCache.shared.activate(scope: scope); return }
+        let changingAccount = !scope.isEmpty
+        scope = next
+        scopeGeneration &+= 1
+        var fresh = Snapshot(); fresh.v = Snapshot.currentV
+        snapshot = fresh; lastSavedData = nil
+        if let file, let data = try? Data(contentsOf: file), var cached = try? JSONDecoder().decode(Snapshot.self, from: data) {
+            if cached.v < Snapshot.currentV {
+
+                cached.pages = [:]
+                cached.v = Snapshot.currentV
+                DYLiveModel.log("DDMSGCACHE schema v<\(Snapshot.currentV) → pages cleared")
+            }
+            snapshot = cached; lastSavedData = data
+
+            var repaired = 0
+            for i in snapshot.conversations.indices {
+                let fixed = DYChatImageCache.originalURL(snapshot.conversations[i].avatar)
+                if fixed != snapshot.conversations[i].avatar { snapshot.conversations[i].avatar = fixed; repaired += 1 }
+            }
+            if repaired > 0 { lastSavedData = nil; save(); DYLiveModel.log("DDMSGCACHE repaired ddimg avatars=\(repaired)") }
+        }
+        selectedChat = nil; strangerRows = []; strangerUnread = nil; unfollowedRows = []
+        follow = snapshot.follow ?? [:]; follower = snapshot.follower ?? [:]; followChecked = []
+        hiddenConversations = snapshot.hiddenConversations ?? [:]
+        DYPeopleCache.shared.activate(scope: scope)
+        if !DYPeopleCache.shared.hasFriendsSnapshot && !snapshot.friends.isEmpty {
+            DYPeopleCache.shared.mergeFriends(snapshot.friends, scope: scope)
+        }
+        if changingAccount {
+
+            let old = chatModel.web
+            old?.stopLoading()
+            old?.removeFromSuperview()
+            chatModel.web = nil
+            retainedChatWeb = nil
+            if DYDMProbe.enabled { DYChatWebSession.shared.noteAccountReset() }
+            DYLiveModel.log("DDMSGSCOPE account changed → chat web reset")
+        }
+    }
+    func retainChat() { retainedChatWeb = chatModel.web }
+    func save() {
+        let encoder = JSONEncoder(); encoder.outputFormatting = .sortedKeys
+        guard let file, let data = try? encoder.encode(snapshot), data != lastSavedData else { return }
+        do {
+            try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try data.write(to: file, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+            lastSavedData = data
+        } catch { DYLiveModel.log("DDMSGCACHE save failed") }
+    }
+    func page(_ group: Int) -> DYCachedNoticePage? { snapshot.pages[String(group)] }
+    func refresh(_ group: Int, bridge: DouyinBridge) async throws -> DYCachedNoticePage {
+        let account = scope, key = scope + "|" + String(group)
+        if refreshing.contains(key) { return page(group) ?? DYCachedNoticePage() }
+        refreshing.insert(key)
+        defer { refreshing.remove(key) }
+        let old = page(group)
+        let boundary = Int(old?.items.map(\.time).max() ?? 0)
+        let known = Set(old?.items.map(\.id) ?? [])
+        var incoming: [DYNotice] = []
+        var cursor = 0
+        var initialCursor = 0
+        var initialMore = false
+        for batch in 0..<12 {
+            let fresh = try await bridge.notices(group: group, maxTime: cursor, minTime: boundary)
+            guard scope == account else { throw CancellationError() }
+
+
+            if batch == 0 || old == nil { initialCursor = fresh.maxTime; initialMore = fresh.hasMore }
+            incoming.append(contentsOf: fresh.items)
+            if !fresh.hasMore || fresh.items.isEmpty || fresh.maxTime == cursor || fresh.items.contains(where: { known.contains($0.id) }) { break }
+
+
+            if old == nil && batch >= 2 { break }
+            cursor = fresh.maxTime
+        }
+        var byID = Dictionary((old?.items ?? []).map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+        for notice in incoming { byID[notice.id] = notice }
+        let merged = Array(byID.values.sorted { $0.time == $1.time ? $0.id > $1.id : $0.time > $1.time }.prefix(500))
+        let result = DYCachedNoticePage(items: merged, maxTime: old?.maxTime ?? initialCursor, hasMore: old?.hasMore ?? initialMore)
+        if page(group) != result { snapshot.pages[String(group)] = result; save() }
+        DYLiveModel.log("DDMSGCACHE refresh group=\(group) min=\(boundary) new=\(incoming.filter { !known.contains($0.id) }.count) cached=\(merged.count)")
+        return result
+    }
+    func store(_ page: DYCachedNoticePage, group: Int) { snapshot.pages[String(group)] = page; save() }
+
+
+    private var justRead: [Int: Date] = [:]
+
+    func applyReadMask(_ server: [Int: Int]) -> [Int: Int] {
+        let now = Date()
+        justRead = justRead.filter { now.timeIntervalSince($0.value) < 30 }
+        var out = server
+        for g in justRead.keys { out[g] = 0 }
+        return out
+    }
+
+    func maskedBadge(_ groups: [DYNoticeCount]) -> Int {
+        let raw = Dictionary(groups.map { ($0.group, $0.count) }, uniquingKeysWith: { a, _ in a })
+        let masked = applyReadMask(raw)
+        let parts = [DYNoticeGroup.comment, .digg, .fans, .system].map(\.rawValue)
+        let cleared = parts.reduce(0) { $0 + ((raw[$1] ?? 0) - (masked[$1] ?? 0)) }
+        if let all = raw[DYNoticeGroup.all.rawValue] { return max(0, all - cleared) }
+        return parts.reduce(0) { $0 + (masked[$1] ?? 0) }
+    }
+
+    func clearCountsLocally(_ groups: Set<Int>) {
+        guard !groups.isEmpty else { return }
+        let now = Date()
+        for g in groups { justRead[g] = now; snapshot.counts[g] = 0 }
+    }
+    func markReadAfterExit(_ groups: Set<Int>, bridge: DouyinBridge) async {
+        clearCountsLocally(groups)
+        for group in groups {
+            do {
+                _ = try await bridge.notices(group: group, maxTime: 0, markRead: true)
+                for key in Array(snapshot.pages.keys) {
+                    guard var page = snapshot.pages[key] else { continue }
+                    for i in page.items.indices {
+                        let type = page.items[i].type
+                        if key == String(group) || (group == 2 && type == 31) || (group == 3 && type == 41) || (group == 401 && type == 33) {
+                            page.items[i].hasRead = true
+                        }
+                    }
+                    snapshot.pages[key] = page
+                }
+                DYLiveModel.log("DDNOTICE read-on-exit group=\(group)")
+            } catch { DYLiveModel.log("DDNOTICE read-on-exit failed group=\(group)") }
+        }
+        if let values = try? await bridge.noticeCounts() {
+            snapshot.counts = applyReadMask(Dictionary(values.map { ($0.group, $0.count) }, uniquingKeysWith: { a, _ in a }))
+        }
+        save()
+    }
+}
+
+struct DYConversationRow: Identifiable, Codable, Equatable {
+    let id: String
+    let name: String
+
+    var avatar: String?
+    let preview: String
+    let time: String
+    let badge: String
+    let index: String
+
+    let stranger: Bool
+
+    var kind: Int?
+
+    var sec: String?
+    var observedAt: Double? = nil
+    var streak: DYConversationStreak?
+    var isPinned: Bool?
+
+    var lastMessageTime: Double?
+    var lastMessageID: String?
+}
+
+extension DYConversationRow {
+
+    func hasNewMessage(since hidden: DYConversationRow) -> Bool {
+        if let current = lastMessageTime, let previous = hidden.lastMessageTime {
+            if current != previous { return current > previous }
+        }
+        if let current = lastMessageID, let previous = hidden.lastMessageID,
+           !current.isEmpty, !previous.isEmpty { return current != previous }
+        return preview != hidden.preview || (Int(badge) ?? 0) > (Int(hidden.badge) ?? 0)
+    }
+
+    var sortTime: Double { sortTime(at: Date()) }
+    func sortTime(at now: Date) -> Double {
+        if let lastMessageTime, lastMessageTime.isFinite, lastMessageTime > 0 { return lastMessageTime }
+        let captured = observedAt.flatMap { $0.isFinite && $0 > 0 ? Date(timeIntervalSince1970: $0) : nil }
+        return Self.parseTime(time, now: captured ?? now)
+    }
+
+    static func parseTime(_ value: String, now: Date) -> Double {
+        let t = value.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !t.isEmpty else { return 0 }
+        let cal = Calendar.current
+        let day = cal.startOfDay(for: now)
+        func groups(_ pattern: String) -> [Int]? {
+            guard let re = try? NSRegularExpression(pattern: pattern),
+                  let m = re.firstMatch(in: t, range: NSRange(t.startIndex..., in: t)),
+                  m.range.length == (t as NSString).length else { return nil }
+            return (1..<m.numberOfRanges).map { i in
+                m.range(at: i).location == NSNotFound ? -1 : Int((t as NSString).substring(with: m.range(at: i))) ?? -1
+            }
+        }
+        func clock(_ base: Date, _ h: Int, _ m: Int) -> Double {
+            guard (0...23).contains(h), (0...59).contains(m) else { return 0 }
+            return cal.date(bySettingHour: h, minute: m, second: 0, of: base)?.timeIntervalSince1970 ?? 0
+        }
+        if ["现在", "刚刚", "刚才"].contains(t) { return now.timeIntervalSince1970 }
+        if let p = groups(#"^(\d+)\s*秒前$"#) { return now.timeIntervalSince1970 - Double(p[0]) }
+        if let p = groups(#"^(\d+)\s*分钟前$"#) { return now.timeIntervalSince1970 - Double(p[0]) * 60 }
+        if let p = groups(#"^(\d+)\s*小时前$"#) { return now.timeIntervalSince1970 - Double(p[0]) * 3600 }
+        if let p = groups(#"^(\d+)\s*天前$"#) { return cal.date(byAdding: .day, value: -p[0], to: day)?.timeIntervalSince1970 ?? 0 }
+        for (prefix, days) in [("今天", 0), ("昨天", -1), ("前天", -2)] where t.hasPrefix(prefix) {
+            guard let base = cal.date(byAdding: .day, value: days, to: day) else { return 0 }
+            let rest = String(t.dropFirst(prefix.count)).trimmingCharacters(in: .whitespaces)
+            if rest.isEmpty { return base.timeIntervalSince1970 }
+            let p = rest.split(separator: ":").compactMap { Int($0) }
+            return p.count == 2 ? clock(base, p[0], p[1]) : 0
+        }
+        if let p = groups(#"^(\d{1,2}):(\d{2})$"#) {
+            let ts = clock(day, p[0], p[1])
+            if ts > now.timeIntervalSince1970 + 3600, let yesterday = cal.date(byAdding: .day, value: -1, to: day) { return clock(yesterday, p[0], p[1]) }
+            return ts
+        }
+        if let p = groups(#"^(?:(\d{4})[/-])?(\d{1,2})[/-](\d{1,2})(?:\s+(\d{1,2}):(\d{2}))?$"#) {
+            var year = p[0] >= 0 ? p[0] : cal.component(.year, from: now)
+            func date(_ y: Int) -> Date? {
+                let c = DateComponents(year: y, month: p[1], day: p[2], hour: p[3] >= 0 ? p[3] : 0, minute: p[4] >= 0 ? p[4] : 0)
+                guard let d = cal.date(from: c), cal.component(.month, from: d) == p[1], cal.component(.day, from: d) == p[2] else { return nil }
+                return d
+            }
+            guard var d = date(year) else { return 0 }
+            if p[0] < 0, d > now { year -= 1; guard let last = date(year) else { return 0 }; d = last }
+            return d.timeIntervalSince1970
+        }
+
+        return 0
+    }
+    static func byTimeDesc(_ a: DYConversationRow, _ b: DYConversationRow) -> Bool {
+        if (a.isPinned == true) != (b.isPinned == true) { return a.isPinned == true }
+        let now = Date(), first = a.sortTime(at: now), second = b.sortTime(at: now)
+        return first != second ? first > second : a.id < b.id
+    }
+}
+
+enum DYNoticeGroup: Int, CaseIterable, Identifiable {
+    case all = 700
+    case comment = 2
+    case digg = 3
+
+    case at = 6
+    case fans = 401
+    case system = 961
+
+    case recommend = -26
+
+    var id: Int { rawValue }
+    var title: String {
+        switch self {
+        case .all: "全部"
+        case .comment: "评论"
+        case .digg: "赞"
+        case .at: "@我的"
+        case .fans: "粉丝"
+        case .system: "系统"
+        case .recommend: "推荐"
+        }
+    }
+
+
+    var requestGroup: Int {
+        guard self == .recommend else { return rawValue }
+        return DYNoticeGroupMap.group(forType: "26") ?? DYNoticeGroup.all.rawValue
+    }
+
+    var filtersLocally: Bool { self == .recommend && DYNoticeGroupMap.group(forType: "26") == nil }
+
+
+    var extraReadGroups: [Int] {
+        switch self {
+        case .at: [DYNoticeGroup.at.rawValue]
+        case .fans: [DYNoticeGroup.fans.rawValue]
+        case .recommend: DYNoticeGroupMap.group(forType: "26").map { [$0] } ?? []
+        default: []
+        }
+    }
+}
+
+
+enum DYNoticeGroupMap {
+    private static let key = "retik_notice_group_map_v1"
+    static func group(forType t: String) -> Int? {
+        (UserDefaults.standard.dictionary(forKey: key) as? [String: Int])?[t]
+    }
+    static func update(_ pairs: [DYNoticeInteractiveGroup]) {
+        guard !pairs.isEmpty else { return }
+        var m = (UserDefaults.standard.dictionary(forKey: key) as? [String: Int]) ?? [:]
+        for p in pairs where p.group != 0 { m[p.type] = p.group }
+        UserDefaults.standard.set(m, forKey: key)
+    }
+}
+
+
+enum DYMsgRoute: Hashable {
+    case interactive, fans, system, stranger
+
+    var title: String {
+        switch self {
+        case .interactive: "互动消息"
+        case .fans: "粉丝消息"
+        case .system: "系统通知"
+        case .stranger: "陌生人消息"
+        }
+    }
+    var isNotice: Bool { self != .stranger }
+
+
+    var readGroups: [Int] {
+        switch self {
+        case .interactive: [2, 3]
+        case .fans: [401]
+        case .system: [961]
+        case .stranger: []
+        }
+    }
+
+
+    var filters: [DYNoticeGroup] {
+        switch self {
+
+        case .interactive: [.all, .fans, .at, .comment, .digg, .recommend]
+        case .fans: [.fans]
+        case .system: [.system]
+        case .stranger: []
+        }
+    }
+
+    func filterTitle(_ g: DYNoticeGroup) -> String {
+        guard self == .interactive else { return title }
+        switch g {
+        case .all, .system: return "全部互动"
+        default: return g.title
+        }
+    }
+}
+
+
+enum DYNoticeKind {
+    static let follow = 33
+    static let mention = 45
+
+    static let recommend: Set<Int> = [9009, 9002, 514, 9067]
+    static func isInteractive(_ n: DYNotice) -> Bool {
+        n.type != follow && (n.author != nil || (n.awemeID ?? "").isEmpty == false)
+    }
+}
+
+
+
+struct DYMessagesScreen: View {
+    @Environment(\.dismiss) private var dismissRoot
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    @Environment(\.layoutDirection) private var layoutDirection
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @AppStorage(DDChromeMode.key) private var chromeModeRaw = DDChromeMode.classic.rawValue
+    let bridge: DouyinBridge
+    var onClose: (() -> Void)? = nil
+
+    var onMine: (() -> Void)? = nil
+
+    var mineContent: AnyView? = nil
+
+    var startsOnMine = false
+    @State private var showingMine = false
+
+    @State private var mineMounted = false
+    let onWeb: (URL) -> Void
+    var forwardedShare: DYForwardReceipt? = nil
+
+    @State private var navigation = DYMessageNavigation()
+    @State private var visitedRoutes: Set<DYMsgRoute> = []
+    @State private var openingChat: String?
+
+    @State private var chatDOMReady = true
+
+    @State private var chatPlaceholder: UIImage?
+
+    @State private var lastOpenUsedSnapshot = false
+    @State private var chatSurfaceActive = false
+    @State private var sidebarVisible = false
+    @AppStorage("douyin_message_sidebar_fraction_v1") private var sidebarFraction = 0.36
+    @State private var sidebarWidth: CGFloat = 320
+    @State private var messageSize: CGSize = .zero
+    @State private var messageTopInset: CGFloat = 0
+    @State private var isHalfFolded = false
+    @StateObject private var composer = DYChatComposerModel()
+
+    @StateObject private var nativeChat = DYNativeChatModel()
+
+    @State private var composerBarHeight: CGFloat = 56
+
+    @State private var composerAttach: Task<Void, Never>?
+
+    @State private var composerAttachFailed: String?
+
+
+
+    @State private var keyboardFrame: CGRect?
+    @State private var chatPaneFrame = CGRect.zero
+
+
+
+    private var keyboardBottomInset: CGFloat {
+        chatModel.web?.window?.safeAreaInsets.bottom ?? 0
+    }
+
+    private var chatKeyboardOverlap: CGFloat {
+        guard navigation.isChat, let keyboardFrame else { return 0 }
+        return DYLiveKeyboardLayout.overlap(viewportMinY: chatPaneFrame.minY, viewportMaxY: chatPaneFrame.maxY,
+                                            keyboardMinY: keyboardFrame.minY, keyboardMaxY: keyboardFrame.maxY)
+    }
+    private func noteKeyboard(_ note: Notification, hidden: Bool = false) {
+        var frame = hidden ? nil : (note.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect)
+
+        if let screenFrame = frame, let window = chatModel.web?.window {
+            frame = window.convert(screenFrame, from: window.screen.coordinateSpace)
+        }
+        let next = frame.flatMap { $0.height > 1 ? $0 : nil }
+        guard next != keyboardFrame else { return }
+        let duration = (note.userInfo?[UIResponder.keyboardAnimationDurationUserInfoKey] as? Double) ?? 0.25
+        withAnimation(.easeOut(duration: min(max(duration, 0.12), 0.35))) { keyboardFrame = next }
+        DYLiveModel.log("DDCHATKB keyboard=\(next.map { "\(Int($0.minY))-\(Int($0.maxY))" } ?? "none") pane=\(Int(chatPaneFrame.minY))-\(Int(chatPaneFrame.maxY)) lift=\(Int(chatKeyboardOverlap))")
+    }
+    @State private var chatAuthor: DYAweme.Author?
+    @State private var showChatOptions = false
+    @State private var changingConversation: String?
+    @State private var deletingConversation: DYConversationRow?
+
+    @State private var deletingMessageToken: String?
+    @State private var actionError: String?
+    @State private var openedFromShare = false
+    @State private var shareOpenFailed = false
+    @State private var shareOpenAttempt = 0
+    @State private var handledShareRequest = ""
+    private var keepsSharedChatDock: Bool { openedFromShare && chromeModeRaw == DDChromeMode.duoClassic.rawValue }
+    private var compactSidebar: Bool { sidebarVisible && sidebarWidth < 250 }
+    @Environment(\.appTheme) private var theme
+    @Environment(\.colorScheme) private var scheme
+    @StateObject private var chatModel = DYMessageCache.shared.chatModel
+    @State private var viewedGroups: [DYMsgRoute: Set<Int>] = [:]
+    @State private var conversations: [DYConversationRow] = []
+    @ObservedObject private var cache = DYMessageCache.shared
+    private var selectedChat: DYConversationRow? { cache.selectedChat }
+    @State private var chatStatus = "正在加载私信…"
+
+    @State private var loadingMoreConversations = false
+    @State private var conversationsExhausted = false
+    @State private var autoLoadedMore = false
+
+    @State private var videoPlay: DYMessagePlay?
+
+    @State private var photo: DYPhotoViewerTarget?
+
+    @State private var friends: [DYFriend] = []
+    @State private var counts: [Int: Int] = [:]
+    @State private var recent: [DYNotice] = []
+    @State private var loading = false
+    @State private var error: String?
+
+
+    @State private var selectedNoticeGroups: [DYMsgRoute: DYNoticeGroup] = [:]
+
+    private static let messageToolbarInset: CGFloat = 56
+    private static let messageToolbarContentClearance: CGFloat = 48
+    private var messageRouteAnimation: Animation {
+        reduceMotion ? .easeInOut(duration: 0.12) : .easeInOut(duration: 0.26)
+    }
+    private var activeNoticeGroup: DYNoticeGroup {
+        guard let route = navigation.category else { return .all }
+        return selectedNoticeGroups[route] ?? route.filters.first ?? .all
+    }
+    private var messageToolbarID: String {
+        if let chatID = navigation.chatID { return "chat:\(chatID)" }
+        if let route = navigation.category { return "category:\(route):\(activeNoticeGroup.rawValue)" }
+        return "root"
+    }
+
+    var body: some View {
+        let _ = DYMessageOpenProbe.built()
+        NavigationStack {
+            GeometryReader { safeGeometry in
+                messageContent
+                    .onChange(of: safeGeometry.safeAreaInsets.top, initial: true) { _, value in messageTopInset = value }
+                    .onAppear { if startsOnMine, mineContent != nil { showingMine = true } }
+                    .accessibilityElement(children: .contain)
+                    .accessibilityIdentifier("douyin.messages.root")
+                    .modifier(DYSystemTabBar(hidden: !sidebarVisible && navigation.hasDetail && !keepsSharedChatDock))
+                    .ignoresSafeArea(.container, edges: keepsSharedChatDock ? [.top] : [.top, .bottom])
+                    .navigationTitle("")
+                    .navigationBarTitleDisplayMode(.inline)
+                    .backgroundPreferenceValue(DYMessageRowBoundsKey.self) { bounds in
+                        GeometryReader { geo in
+                            if !sidebarVisible && !navigation.hasDetail, let viewport = bounds["viewport"] {
+                                let visible = geo[viewport]
+                                ForEach(friendConversations.filter { $0.isPinned == true }) { row in
+                                    if let anchor = bounds[row.id] {
+                                        let rect = geo[anchor].intersection(visible)
+                                        if !rect.isNull, rect.height > 0 {
+                                            theme.messages.pinnedRow
+                                                .frame(width: geo.size.width, height: rect.height)
+                                                .position(x: geo.size.width / 2, y: rect.midY)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        .ignoresSafeArea(.container, edges: .horizontal)
+                        .allowsHitTesting(false)
+                        .accessibilityHidden(true)
+                    }
+                    .background {
+                        GeometryReader { _ in
+                            if sidebarVisible {
+                                Rectangle().fill(.regularMaterial).overlay(theme.messages.sidebarTint)
+                                    .frame(width: sidebarWidth)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                    .ignoresSafeArea(.all, edges: [.top, .bottom])
+                            } else if !navigation.hasDetail {
+                                theme.messages.sidebarTint.ignoresSafeArea()
+                            }
+                        }
+                    }
+                    .toolbarBackgroundVisibility(.hidden, for: .navigationBar)
+                    .scrollEdgeEffectHidden(true, for: .all)
+                    .toolbar {
+                        ToolbarItem(placement: .principal) {
+                            messageToolbarContent
+                                .id(messageToolbarID)
+                                .transition(.opacity.combined(with: .scale(scale: 0.96)))
+                                .animation(messageRouteAnimation, value: messageToolbarID)
+                        }
+
+
+
+                        if #available(iOS 27.1, *), isClassicChrome {
+                            if navigation.hasDetail {
+                                ToolbarItem(placement: .primaryAction) { detailBackButton }
+                                    .axisBehavior(.verticalPreferred)
+                                    .visibilityPriority(.high)
+                            }
+                            ToolbarItem(placement: .bottomBar) { classicCategoryCapsule }
+                                .sharedBackgroundVisibility(.hidden)
+                                .axisBehavior(.verticalPreferred)
+                                .visibilityPriority(.high)
+                        }
+                        if #unavailable(iOS 27.1) {
+                            if !navigation.hasDetail && (chromeModeRaw != DDChromeMode.duoClassic.rawValue || onClose != nil) {
+                                ToolbarItem(placement: .cancellationAction) { rootBackButton }
+                            }
+                            if navigation.hasDetail {
+                                ToolbarItem(placement: .cancellationAction) { detailBackButton }
+                            }
+                        }
+                        if navigation.isChat {
+                            if #unavailable(iOS 27.1) {
+                                ToolbarItem(placement: .primaryAction) { chatOptionsButton }
+                            }
+                        }
+                    }
+            }
+            .ignoresSafeArea(.keyboard)
+
+        }
+        .overlay {
+            if openingChat == "forwarded-share", let forwardedShare {
+                VStack(spacing: 12) {
+                    ProgressView()
+                    Text("正在打开“\(forwardedShare.contact.name)”")
+                }
+                .padding(24).glassEffect(.regular, in: .rect(cornerRadius: 20))
+            }
+        }
+        .alert("暂未打开会话", isPresented: $shareOpenFailed) {
+            Button("重试") { shareOpenAttempt += 1 }
+            Button("返回", role: .cancel) { onClose?() }
+        } message: { Text("会话可能还在同步，请稍后重试。重试只打开聊天，不会再次发送。") }
+        .task(id: "\(forwardedShare?.id.uuidString ?? "")-\(shareOpenAttempt)") {
+            guard let forwardedShare else { return }
+            let request = "\(forwardedShare.id.uuidString)-\(shareOpenAttempt)"
+            guard handledShareRequest != request else { return }
+            await openSharedConversation(forwardedShare)
+            if !Task.isCancelled { handledShareRequest = request }
+        }
+        .alert("操作未完成", isPresented: Binding(get: { actionError != nil }, set: { if !$0 { actionError = nil } })) {
+            Button("好", role: .cancel) { actionError = nil }
+        } message: { Text(actionError ?? "请稍后重试") }
+        .alert("删除这条会话？", isPresented: Binding(get: { deletingConversation != nil }, set: { if !$0 { deletingConversation = nil } })) {
+            Button("删除", role: .destructive) {
+                if let row = deletingConversation { Task { await changeConversation(row, action: .delete) } }
+                deletingConversation = nil
+            }
+            Button("取消", role: .cancel) { deletingConversation = nil }
+        } message: { Text("会话将从消息列表移除。") }
+        .alert("删除这条消息？", isPresented: Binding(get: { deletingMessageToken != nil }, set: { if !$0 { deletingMessageToken = nil } })) {
+            Button("删除", role: .destructive) {
+                if let token = deletingMessageToken { Task { await deleteChatMessage(token) } }
+                deletingMessageToken = nil
+            }
+            Button("取消", role: .cancel) { deletingMessageToken = nil }
+        }
+        .task(id: navigation.chatID) {
+            guard let id = navigation.chatID else { return }
+            while !Task.isCancelled, navigation.chatID == id {
+                if let web = chatModel.web, let snapshot = await DYChatWebBridge.snapshot(web, headerInset: messageTopInset + Self.messageToolbarInset),
+                   !Task.isCancelled, snapshot.id == id, navigation.chatID == id {
+                    composer.setAccountScope(cache.accountScope)
+                    await composer.refresh(web: web, id: id)
+                    if !DYNativeChat.enabled { await DYChatWebBridge.keepBottomAnchored(web) }
+                    if var row = cache.selectedChat, row.id == id, row.streak != snapshot.streak {
+                        row.streak = snapshot.streak
+                        cache.selectedChat = row
+                        updateConversation(row)
+                    }
+                }
+                do { try await Task.sleep(for: .seconds(composer.isEditing ? 2 : 1)) } catch { return }
+            }
+        }
+        .onChange(of: navigation.chatID) { _, id in
+            if id == nil { composer.disconnect(); nativeChat.close(); composerAttach?.cancel(); composerAttach = nil; composerAttachFailed = nil }
+        }
+        .onAppear {
+            composer.onSent = { [weak nativeChat] text in
+                guard DYNativeChat.enabled, let nativeChat else { return }
+                nativeChat.appendLocal(text)
+                nativeChat.bumpPolling()
+                Task { try? await Task.sleep(for: .milliseconds(600)); await nativeChat.refreshLatest() }
+            }
+        }
+        .onChange(of: cache.accountScope) { _, scope in composer.setAccountScope(scope) }
+        .onAppear {
+            if let row = selectedChat { navigation.openChat(row.id, from: navigation.category) }
+            else if navigation.isChat { _ = navigation.back() }
+        }
+        .onChange(of: cache.directRouteID) { _, id in
+            if let id {
+                navigation.openChat(id, from: nil)
+            } else if navigation.isChat, cache.selectedChat == nil {
+                _ = navigation.back()
+            }
+        }
+        .onAppear { DYMessageOpenProbe.appeared() }
+        .task { await loadRoot() }
+        .task {
+
+            if #available(iOS 27.1, *) { DYLiveModel.log("DDMSG layout=resizable") } else { DYLiveModel.log("DDMSG layout=legacy") }
+
+            chatModel.onUserLink = { sec in
+                Task { @MainActor in self.openUser(sec: sec) }
+            }
+            chatModel.onAppMessage = { json in
+                guard let data = json.data(using: .utf8),
+                      let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else { return }
+                switch obj["type"] as? String {
+                case "user":
+                    guard let sec = obj["sec"] as? String, !sec.isEmpty else { return }
+                    DYLiveModel.log("DDMSGUSER intercept click sec=\(sec.prefix(12))")
+                    Task { @MainActor in self.openUser(sec: sec) }
+                case "photo":
+
+                    let urls = ((obj["urls"] as? [String]) ?? []).compactMap(URL.init(string:))
+                        .filter { ["https", "http", "data"].contains($0.scheme ?? "") }
+                    let i = (obj["index"] as? NSNumber)?.intValue ?? 0
+                    let shown: [Data?] = ((obj["shown"] as? [Any]) ?? []).map { v in
+                        guard let s = v as? String, let comma = s.firstIndex(of: ",") else { return nil }
+                        return Data(base64Encoded: String(s[s.index(after: comma)...]), options: .ignoreUnknownCharacters)
+                    }
+                    DYLiveModel.log("DDPHOTO open n=\(urls.count) i=\(i) src=\(obj["src"] as? String ?? "-") shown=\(shown.compactMap { $0?.count }.map(String.init).joined(separator: ",")) sizes=\(obj["sizes"] as? String ?? "-")")
+                    guard !urls.isEmpty || shown.contains(where: { $0 != nil }) else { return }
+                    let pics = urls.isEmpty ? shown.map { _ in URL(string: "data:,")! } : urls
+                    Task { @MainActor in self.photo = DYPhotoViewerTarget(urls: pics, start: i, fallbacks: shown) }
+                case "photo-miss":
+                    DYLiveModel.log("DDPHOTO miss cls=\(obj["cls"] as? String ?? "-") box=\(obj["box"] as? String ?? "-")")
+                case "preview-open", "preview-close":
+                    DYLiveModel.log("DDCHATPREVIEW \(obj["type"] as? String ?? "-") why=\(obj["why"] as? String ?? "-") closed=\(obj["closed"] as? Bool ?? false)")
+                case "msg-menu":
+                    guard let token = obj["token"] as? String, !token.isEmpty else { return }
+                    Task { @MainActor in self.deletingMessageToken = token }
+                case "video":
+                    guard let id = obj["id"] as? String, !id.isEmpty else { return }
+                    Task { @MainActor in
+                        do {
+                            let item = try await self.bridge.awemeDetail(id)
+                            self.videoPlay = DYMessagePlay(item: item)
+                            DYLiveModel.log("DDMSGVIDEO jump \(id) kind=\(item.images.isEmpty ? "video" : "gallery\(item.images.count)")")
+                        } catch {
+                            DYLiveModel.log("DDMSGVIDEO detail fail \(id): \(error.localizedDescription)")
+                        }
+                    }
+                case "video-miss":
+
+                    let cls = obj["classes"] as? String ?? "-"
+                    let imgs = (obj["images"] as? NSNumber)?.intValue ?? -1
+                    let hrefs = (obj["hrefs"] as? [String])?.joined(separator: " ") ?? "-"
+                    let awe = obj["aweType"] as? String ?? "-"
+                    let keys = obj["keys"] as? String ?? "-"
+                    let iid = obj["itemId"] as? String ?? "-"
+                    DYLiveModel.log("DDVIDEOTAP miss cls=\(cls) img=\(imgs) awe=\(awe) id=\(iid) hrefs=\(hrefs) keys=\(keys)")
+                    let chain = obj["chain"] as? String ?? "-"
+                    let err = obj["err"] as? String ?? "-"
+                    DYLiveModel.log("DDVIDEOTAP chain=\(chain) err=\(err)")
+                    DYLiveModel.log("DDVIDEOTAP html " + String((obj["html"] as? String ?? "").prefix(400)))
+                case "video-probe":
+                    let classes = (obj["classes"] as? [String]) ?? []
+                    DYLiveModel.log("DDVIDEOPROBE " + classes.joined(separator: " | "))
+                default:
+                    break
+                }
+            }
+        }
+        .dyPhotoViewer($photo)
+        .fullScreenCover(item: $videoPlay) { p in
+
+            DYListPlayer(bridge: bridge, title: p.item.desc.isEmpty ? "视频" : p.item.desc,
+                         items: [p.item], start: 0, onAuthor: { _ in }, hardStopOnDismiss: true)
+        }
+        .sheet(item: $chatAuthor) { author in
+            NavigationStack {
+                DYAuthorScreen(bridge: bridge, author: author, onWeb: onWeb)
+            }
+        }
+        .task {
+            while !Task.isCancelled {
+                if !navigation.isChat && openingChat == nil && changingConversation == nil && !loadingMoreConversations {
+                    await readConversations()
+
+                    if !autoLoadedMore, !conversations.isEmpty, friendConversations.count < 8, !conversationsExhausted {
+                        autoLoadedMore = true
+                        await loadMoreConversations(minNewFriends: 8)
+                    }
+                }
+                do { try await Task.sleep(for: .seconds(2)) } catch { return }
+            }
+        }
+        .onChange(of: navigation.detail) { old, current in
+
+            guard old != current, case .category(let route) = old else { return }
+            let seen = viewedGroups.removeValue(forKey: route) ?? []
+
+            DYMessageCache.shared.clearCountsLocally(seen)
+            counts = DYMessageCache.shared.snapshot.counts
+            Task {
+                await DYMessageCache.shared.markReadAfterExit(seen, bridge: bridge)
+                counts = DYMessageCache.shared.snapshot.counts
+                recent = DYMessageCache.shared.page(700)?.items ?? recent
+            }
+        }
+        .onAppear { chatSurfaceActive = true }
+        .onDisappear {
+            chatSurfaceActive = false
+
+            DYChatMedia.silence(chatModel.web, reason: "messages-close")
+            DYMessageCache.shared.retainChat()
+        }
+    }
+
+    @ViewBuilder
+    private var messageToolbarContent: some View {
+        if navigation.isChat, let row = selectedChat {
+            DYChatHeader(row: row,
+                         maximumWidth: max(160, min(320, messageSize.width > 0 ? messageSize.width - 120 : 240)),
+                         onProfile: row.kind == 1 && !(row.sec ?? "").isEmpty
+                            ? { chatAuthor = .init(name: row.name, avatar: row.avatar, secUid: row.sec) }
+                            : nil)
+        } else if let route = navigation.category {
+            if route.filters.count > 1 {
+                Menu {
+                    ForEach(route.filters) { group in
+                        Button {
+                            selectedNoticeGroups[route] = group
+                        } label: {
+                            if group == activeNoticeGroup {
+                                Label(route.filterTitle(group), systemImage: "checkmark")
+                            } else {
+                                Text(route.filterTitle(group))
+                            }
+                        }
+                        .accessibilityIdentifier("douyin.notice.filter.\(group.rawValue)")
+                    }
+                } label: {
+                    messageToolbarTitle(route.filterTitle(activeNoticeGroup), showsChevron: true)
+                }
+                .accessibilityIdentifier("douyin.notice.filter")
+            } else {
+                messageToolbarTitle(route.title, showsChevron: false)
+            }
+        } else {
+            Text("消息")
+                .font(.headline.weight(.semibold))
+                .accessibilityIdentifier("douyin.messages.list.title")
+        }
+    }
+
+    private func messageToolbarTitle(_ title: String, showsChevron: Bool) -> some View {
+        HStack(spacing: 5) {
+            Text(title).font(.headline.weight(.semibold)).lineLimit(1)
+            if showsChevron {
+                Image(systemName: "chevron.down").font(.caption.weight(.bold))
+            }
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 5)
+        .contentShape(.capsule)
+        .accessibilityElement(children: .combine)
+    }
+
+
+
+    @ContentBuilder
+    private var messageContent: some View {
+        if #available(iOS 27.1, *) {
+
+
+
+            if isClassicChrome {
+                messagePanes
+            } else {
+            DYAdaptiveActionRail { systemEdge in
+                GeometryReader { safe in
+
+
+                    let edge: HorizontalEdge = systemEdge == .leading && DYWindowSplit.isSplit ? .leading : .trailing
+
+                    let column = systemEdge == edge ? (edge == .leading ? safe.safeAreaInsets.leading : safe.safeAreaInsets.trailing) : 0
+
+                    let outer = column > 0 ? max(0, (column - Self.railWidth) / 2 + theme.media.expandedRailOpticalInset) : 12
+
+                    let reserve = max(0, Self.railWidth + outer * 2 - column)
+                    ZStack(alignment: edge == .leading ? .leading : .trailing) {
+                        messagePanes
+                            .padding(edge == .leading ? .leading : .trailing, reserve)
+                            .opacity(showingMine ? 0 : 1)
+                            .allowsHitTesting(!showingMine)
+                        if showingMine || mineMounted, let mineContent {
+
+
+                            mineContent
+                                .safeAreaPadding(.top, messageTopInset)
+                                .padding(edge == .leading ? .leading : .trailing, reserve)
+                                .opacity(showingMine ? 1 : 0)
+                                .allowsHitTesting(showingMine)
+                                .accessibilityHidden(!showingMine)
+                                .onAppear { mineMounted = true }
+                        }
+                        messageRail
+                            .padding(.horizontal, outer)
+                            .frame(maxWidth: .infinity, alignment: edge == .leading ? .leading : .trailing)
+                            .ignoresSafeArea(edges: .horizontal)
+                    }
+                }
+            }
+            }
+        } else {
+            legacyMessageContent
+        }
+    }
+
+    @available(iOS 27.1, *)
+    private var messagePanes: some View {
+        Group {
+            GeometryReader { geo in
+                let split = horizontalSizeClass == .regular && DYMessageSidebarLayout.showsSplit(in: geo.size, window: chatModel.windowSize)
+                let folded = isHalfFolded || DYDuoMetrics.foldIsActive(geo)
+                let hinge = DYDuoMetrics.hingeSplit(geo)
+                let foldCenter = hinge.flatMap { $0.book ? ($0.video.maxX + $0.panel.minX) / 2 : nil }
+                    ?? (geo.size.width + geo.safeAreaInsets.trailing - geo.safeAreaInsets.leading) / 2
+                let listWidth = split ? (folded ? foldCenter : DYMessageSidebarLayout.listWidth(fraction: sidebarFraction, in: geo.size.width)) : geo.size.width
+                let detailWidth = split ? geo.size.width - listWidth : geo.size.width
+                let rtl = layoutDirection == .rightToLeft
+                let direction: CGFloat = rtl ? -1 : 1
+                let routeAnimation: Animation? = split ? nil : .easeInOut(duration: reduceMotion ? 0.12 : 0.26)
+                ZStack(alignment: .topLeading) {
+                    root
+                        .frame(width: listWidth, height: geo.size.height)
+                        .clipped()
+
+                        .overlay(alignment: rtl ? .leading : .trailing) {
+                            if split {
+                                theme.messages.splitDivider
+                                    .frame(width: theme.messages.splitDividerWidth)
+                                    .ignoresSafeArea()
+                                    .allowsHitTesting(false)
+                                    .accessibilityHidden(true)
+                            }
+                        }
+                        .padding(.trailing, split ? detailWidth : 0)
+                        .offset(x: !split && navigation.hasDetail && !reduceMotion ? -direction * geo.size.width * 0.18 : 0)
+                        .opacity(!navigation.hasDetail || split ? 1 : 0)
+                        .animation(routeAnimation, value: navigation.hasDetail)
+                        .allowsHitTesting(!navigation.hasDetail || split)
+                        .accessibilityHidden(navigation.hasDetail && !split)
+                    if split && !navigation.hasDetail {
+                        ContentUnavailableView("选择一条消息", systemImage: "bubble.left.and.bubble.right",
+                            description: Text("在左侧选择会话，继续聊天。"))
+                            .frame(width: detailWidth, height: geo.size.height)
+                            .padding(.leading, listWidth)
+                    }
+                    detailPane
+                        .frame(width: detailWidth, height: geo.size.height)
+                        .clipped()
+
+
+                        .padding(.leading, split ? listWidth : 0)
+                        .offset(x: !split && !navigation.hasDetail && !reduceMotion ? direction * geo.size.width : 0)
+                        .opacity(navigation.hasDetail ? 1 : 0.001)
+                        .animation(routeAnimation, value: navigation.hasDetail)
+                        .allowsHitTesting(navigation.hasDetail)
+                        .accessibilityHidden(!navigation.hasDetail)
+                    if split && !folded {
+                        let dragTop = messageTopInset + 72
+                        let dragHeight = max(44, geo.size.height - dragTop - 88)
+                        DYMessageDivider(fraction: $sidebarFraction, width: geo.size.width)
+                            .frame(height: dragHeight)
+
+
+
+                            .position(x: rtl ? detailWidth - 22 : listWidth + 22, y: dragTop + dragHeight / 2)
+                    }
+                }
+                .clipped()
+                .onChange(of: split, initial: true) { _, value in sidebarVisible = value }
+                .onChange(of: listWidth, initial: true) { _, value in sidebarWidth = value }
+                .onChange(of: geo.size, initial: true) { _, size in
+                    messageSize = size
+                }
+                .onHingeChange { _, context in isHalfFolded = context.hinge?.status == .partiallyOpen }
+            }
+            .modifier(DYEdgeSwipeBack(action: backFromMessage))
+        }
+    }
+
+
+
+    private static let railWidth: CGFloat = 54
+
+    private var messageRail: some View {
+        VStack(spacing: theme.media.actionGroupSpacing) {
+
+            if (!showingMine && navigation.hasDetail) || chromeModeRaw != DDChromeMode.duoClassic.rawValue || onClose != nil {
+                Button {
+
+                    if !showingMine && navigation.hasDetail { backFromMessage() }
+                    else if let onClose { onClose() } else { dismissRoot() }
+                } label: {
+                    Image(systemName: "chevron.backward")
+                        .font(.system(size: 20, weight: .semibold))
+                        .foregroundStyle(Color.primary)
+                        .frame(width: 50, height: 50)
+                        .contentShape(Circle())
+                }
+                .buttonStyle(.plain)
+                .glassEffect(.regular.interactive(), in: .circle)
+                .disabled(openingChat != nil)
+                .accessibilityLabel("返回")
+                .accessibilityIdentifier(!showingMine && navigation.hasDetail ? "douyin.messages.back" : "douyin.messages.close")
+            }
+
+
+            if !showingMine {
+                VStack(spacing: theme.media.actionItemSpacing) {
+                    railItem(.interactive, icon: "heart", title: "互动",
+                             badge: (counts[DYNoticeGroup.comment.rawValue] ?? 0) + (counts[DYNoticeGroup.digg.rawValue] ?? 0))
+                    railItem(.fans, icon: "person", title: "粉丝", badge: counts[DYNoticeGroup.fans.rawValue] ?? 0)
+                    railItem(.system, icon: "bell", title: "系统", badge: counts[DYNoticeGroup.system.rawValue] ?? 0)
+                    railItem(.stranger, icon: "person.crop.circle.badge.questionmark", title: "陌生人", badge: strangerBadge)
+                    if navigation.isChat { chatMoreRailButton }
+                }
+                .padding(.vertical, 8)
+                .frame(width: Self.railWidth)
+                .glassEffect(.regular, in: .capsule)
+            } else {
+
+
+                VStack(spacing: theme.media.actionItemSpacing) {
+                    railButton(icon: "person.2.circle", title: "账号", selected: false, badge: 0,
+                               id: "douyin.mine.accounts") { NotificationCenter.default.post(name: .dyOpenAccounts, object: nil) }
+                    .glassEffect(.regular, in: .capsule)
+                    Spacer(minLength: 0)
+                }
+                .padding(.vertical, 8)
+                .frame(width: Self.railWidth, height: 48 * 4 + theme.media.actionItemSpacing * 3 + 16)
+            }
+
+            if mineContent != nil || (onMine != nil && chromeModeRaw != DDChromeMode.duoClassic.rawValue) {
+                VStack(spacing: theme.media.actionItemSpacing) {
+                    railButton(icon: "bubble.left.and.bubble.right", title: "信息", selected: !showingMine, badge: 0,
+                               dot: showingMine && unreadTotal > 0,
+                               id: "douyin.messages.tab.messages") {
+                        if showingMine { withAnimation(.easeOut(duration: 0.18)) { showingMine = false } }
+                    }
+                    railButton(icon: "person.crop.circle", title: "我的", selected: showingMine, badge: 0,
+                               id: "douyin.messages.mine") {
+                        if mineContent != nil {
+                            if !showingMine { withAnimation(.easeOut(duration: 0.18)) { showingMine = true } }
+                        } else { onMine?() }
+                    }
+                }
+                    .padding(.vertical, 6)
+                    .frame(width: Self.railWidth)
+                    .glassEffect(.regular, in: .capsule)
+            }
+        }
+
+
+
+        .modifier(DYRailReservedNudge(railEdge: DYWindowSplit.isSplit ? .leading : .trailing, verticalSpace: 0...92, disabled: keyboardFrame != nil))
+
+
+        .padding(.bottom, keyboardFrame == nil ? 92 : 92 - keyboardBottomInset)
+        .frame(maxHeight: .infinity, alignment: .bottom)
+        .themeShadow(.floatingPanel)
+        .ignoresSafeArea(.keyboard)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("douyin.messages.rail")
+    }
+
+    private func railItem(_ route: DYMsgRoute, icon: String, title: String, badge: Int) -> some View {
+        railButton(icon: icon, title: title, selected: !showingMine && navigation.category == route, badge: badge,
+                   id: "douyin.messages.rail.\(route)") {
+            if showingMine { showingMine = false }
+            selectCategory(route)
+        }
+    }
+
+
+    private var unreadTotal: Int {
+        let notices = [DYNoticeGroup.comment, .digg, .fans, .system].reduce(0) { $0 + (counts[$1.rawValue] ?? 0) }
+        let chats = conversations.reduce(0) { $0 + (Int($1.badge) ?? ($1.badge.isEmpty ? 0 : 1)) }
+        return notices + chats + strangerBadge
+    }
+
+    private func railButton(icon: String, title: String, selected: Bool, badge: Int, dot: Bool = false, id: String,
+                            action: @escaping () -> Void) -> some View {
+        let tint = selected ? theme.accent.color(for: scheme) : Color.primary
+        return Button(action: action) {
+            VStack(spacing: 2) {
+                Image(systemName: selected ? icon + ".fill" : icon)
+                    .font(.system(size: 23, weight: .regular, design: .rounded))
+                    .foregroundStyle(tint)
+                    .frame(width: 34, height: 30)
+                    .overlay(alignment: .topTrailing) {
+                        if badge > 0 {
+                            Text(badge > 99 ? "99+" : String(badge))
+                                .font(.system(size: 9, weight: .bold)).monospacedDigit()
+                                .foregroundStyle(.white)
+                                .padding(.horizontal, 4).padding(.vertical, 1.5)
+                                .background(theme.status.danger.color(for: scheme), in: .capsule)
+                                .offset(x: 8, y: -3)
+                        } else if dot {
+                            Circle().fill(theme.status.danger.color(for: scheme))
+                                .frame(width: 8, height: 8)
+                                .offset(x: 2, y: 1)
+                                .accessibilityIdentifier(id + ".dot")
+                        }
+                    }
+                Text(title).font(.caption2.weight(.medium))
+                    .foregroundStyle(selected ? tint : Color.secondary)
+                    .lineLimit(1).minimumScaleFactor(0.7)
+            }
+            .frame(width: Self.railWidth, height: 48)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(title)
+        .accessibilityValue(badge > 0 ? "\(badge) 条未读" : (dot ? "有未读" : ""))
+        .accessibilityIdentifier(id)
+    }
+
+
+    private var legacyMessageContent: some View {
+        GeometryReader { geo in
+            ZStack(alignment: .topLeading) {
+                root
+                    .frame(width: geo.size.width, height: geo.size.height)
+                    .opacity(navigation.hasDetail ? 0 : 1)
+                    .allowsHitTesting(!navigation.hasDetail)
+                    .accessibilityHidden(navigation.hasDetail)
+                detailPane
+                    .frame(width: geo.size.width, height: geo.size.height)
+                    .opacity(navigation.hasDetail ? 1 : 0.001)
+                    .allowsHitTesting(navigation.hasDetail)
+                    .accessibilityHidden(!navigation.hasDetail)
+            }
+            .frame(width: geo.size.width, height: geo.size.height, alignment: .topLeading)
+            .onChange(of: geo.size, initial: true) { _, value in
+                messageSize = value
+
+                DYChatWebSession.shared.noteMessagesSize(value)
+            }
+        }
+        .clipped()
+        .modifier(DYEdgeSwipeBack(action: backFromMessage))
+    }
+
+    private var strangerBadge: Int {
+        let panel = cache.strangerUnread ?? strangerConversations.reduce(0) { $0 + (Int($1.badge) ?? 0) }
+        return panel + unfollowedConversations.reduce(0) { $0 + (Int($1.badge) ?? ($1.badge.isEmpty ? 0 : 1)) }
+    }
+    private var strangerSummary: String {
+        if let first = unfollowedConversations.first ?? cache.strangerRows.first {
+            return first.preview.isEmpty ? first.name : "\(first.name)：\(first.preview)"
+        }
+        guard let box = strangerConversations.first else { return "非好友发来的私信" }
+        return box.preview.isEmpty ? "非好友发来的私信" : box.preview
+    }
+    private var friendConversations: [DYConversationRow] { conversations.filter { !$0.stranger && !cache.isUnfollowed($0) && cache.hiddenConversations[$0.id] == nil } }
+    private var unfollowedConversations: [DYConversationRow] { conversations.filter { cache.isUnfollowed($0) } }
+    private var strangerConversations: [DYConversationRow] { conversations.filter(\.stranger) }
+
+    private var conversationRows: some View {
+        Group {
+            if conversations.isEmpty {
+                Text(chatStatus).font(.footnote).foregroundStyle(.secondary).padding(20)
+            }
+            ForEach(friendConversations) { row in
+                Button { Task { await openConversation(row) } } label: {
+                    DYConversationCell(row: row, compact: compactSidebar, relation: cache.relationLabel(row), followsMe: cache.followsMe(row))
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("douyin.conversation.row")
+                .listRowBackground(navigation.chatID == row.id ? theme.messages.selectedRow : row.isPinned == true ? theme.messages.pinnedRow : .clear)
+                .accessibilityAddTraits(navigation.chatID == row.id ? .isSelected : [])
+
+
+                .accessibilityValue(row.isPinned == true ? "已置顶" : "")
+                .anchorPreference(key: DYMessageRowBoundsKey.self, value: .bounds) {
+                    row.isPinned == true ? [row.id: $0] : [:]
+                }
+
+                .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+                    Button("删除", systemImage: "trash", role: .destructive) { deletingConversation = row }
+                    Button("不显示", systemImage: "eye.slash") {
+                        Task { await hideConversation(row) }
+                    }
+                    .tint(.gray)
+                    .accessibilityHint("仅从此账号的本机列表隐藏，收到新消息时恢复，聊天记录保留")
+                    Button(row.isPinned == true ? "取消置顶" : "置顶", systemImage: row.isPinned == true ? "pin.slash" : "pin.fill") {
+                        Task { await changeConversation(row, action: row.isPinned == true ? .unpin : .pin) }
+                    }
+                    .tint(.orange)
+                }
+            }
+
+
+            if !conversations.isEmpty, !DYNativeChat.enabled {
+                Group {
+                    if loadingMoreConversations {
+                        HStack(spacing: 8) { ProgressView(); Text("正在加载更早的会话…") }
+                    } else if conversationsExhausted {
+                        Text("没有更多会话了").foregroundStyle(.secondary)
+                    } else {
+                        Button("加载更多会话") { Task { await loadMoreConversations(minNewFriends: 10) } }
+                    }
+                }
+                .font(.footnote).padding(16)
+                .accessibilityIdentifier("douyin.conversation.more")
+            }
+        }
+    }
+
+    private func hideConversation(_ row: DYConversationRow) async {
+        guard changingConversation == nil, openingChat == nil else { return }
+        let account = cache.accountScope
+        changingConversation = row.id
+        defer { changingConversation = nil }
+        if navigation.chatID == row.id {
+            guard !composer.working else { return }
+            guard cache.accountScope == account else { return }
+            openedFromShare = false
+            _ = navigation.back()
+            restoreConversationList()
+        }
+        cache.hide(row)
+    }
+
+    private func updateConversation(_ row: DYConversationRow) {
+        if let index = conversations.firstIndex(where: { $0.id == row.id }) { conversations[index] = row }
+        conversations.sort(by: DYConversationRow.byTimeDesc)
+        cache.snapshot.conversations = conversations
+        cache.save()
+    }
+
+
+    private func deleteChatMessage(_ token: String) async {
+        guard let web = chatModel.web else { actionError = "聊天页还没准备好"; return }
+        let result = await DYChatWebBridge.deleteMessage(token: token, web: web)
+        if let failure = result?.failure ?? (result == nil ? "删除没有完成，请稍后重试" : nil) { actionError = failure }
+    }
+
+    private func changeConversation(_ row: DYConversationRow, action: DYChatWebBridge.Action) async {
+        guard changingConversation == nil, openingChat == nil, let web = chatModel.web else { return }
+        changingConversation = row.id
+        let scope = cache.accountScope
+        defer { changingConversation = nil }
+        do {
+            try await DYChatOpener.change(row, action: action, web: web)
+            guard cache.accountScope == scope else { return }
+            if action == .delete {
+                cache.unhide(row.id)
+                conversations.removeAll { $0.id == row.id }
+                cache.snapshot.conversations = conversations
+                cache.save()
+                if navigation.chatID == row.id { backFromMessage() }
+            } else {
+                var updated = row
+                updated.isPinned = action == .pin
+                updateConversation(updated)
+                if cache.selectedChat?.id == row.id { cache.selectedChat = updated }
+            }
+            await readConversations()
+        } catch {
+            guard cache.accountScope == scope else { return }
+            actionError = "操作未完成，请刷新会话后重试。"
+        }
+    }
+
+    private var chatOptionsButton: some View {
+        Button("更多", systemImage: "ellipsis") { showChatOptions = true }
+            .tint(.primary)
+            .accessibilityIdentifier("douyin.messages.more")
+            .popover(isPresented: $showChatOptions) {
+                if let web = chatModel.web, let id = navigation.chatID {
+                    DYChatOptionsPopover(web: web, conversationID: id) {
+                        Task { await readConversations() }
+                    }
+                    .presentationCompactAdaptation(.popover)
+                }
+            }
+            .onChange(of: showChatOptions) { _, showing in
+                if !showing, let web = chatModel.web, let id = navigation.chatID {
+                    Task { await DYChatWebBridge.closeOptions(web, id: id) }
+                }
+            }
+    }
+
+
+
+
+    private func loadMoreConversations(minNewFriends: Int, maxSteps: Int = 60) async {
+        if DYNativeChat.enabled { conversationsExhausted = true; return }
+        guard !loadingMoreConversations, openingChat == nil, changingConversation == nil,
+              !navigation.isChat, let web = chatModel.web else { return }
+        let account = cache.accountScope
+        loadingMoreConversations = true
+        defer { loadingMoreConversations = false }
+        let startTotal = conversations.count
+        let startFriends = friendConversations.count
+        var steps = 0, stalls = 0
+        var bottom = false
+        while steps < maxSteps, !Task.isCancelled, cache.accountScope == account, !navigation.isChat {
+            steps += 1
+            let r = (try? await web.callAsyncJavaScript(Self.scrollConversationsJS, arguments: [:], contentWorld: .page)) as? String ?? "none"
+            try? await Task.sleep(for: .milliseconds(450))
+            let before = conversations.count
+            await readConversations()
+            if r == "none" { break }
+            if r == "bottom" {
+
+                if conversations.count == before { stalls += 1 } else { stalls = 0 }
+                if stalls >= 4 { bottom = true; break }
+                try? await Task.sleep(for: .milliseconds(600))
+            } else { stalls = 0 }
+            if friendConversations.count - startFriends >= minNewFriends { break }
+        }
+        conversationsExhausted = bottom
+        DYLiveModel.log("DDCONVMORE steps=\(steps) total=\(startTotal)->\(conversations.count) friends=\(startFriends)->\(friendConversations.count) bottom=\(bottom)")
+
+        _ = try? await web.callAsyncJavaScript(Self.scrollConversationsTopJS, arguments: [:], contentWorld: .page)
+    }
+
+    private func readConversations() async {
+        let account = DYMessageCache.shared.accountScope
+        guard !account.isEmpty else { return }
+        let outcome: DYConversationSync.Outcome
+        if DYNativeChat.enabled {
+
+
+            outcome = await DYNativeConversationSync.read(account: account, bridge: bridge, minInterval: 15)
+        } else {
+            guard let web = chatModel.web else { return }
+
+            outcome = await DYConversationSync.read(web: web, account: account)
+        }
+        guard DYMessageCache.shared.accountScope == account else { return }
+        if let status = outcome.status { chatStatus = status }
+        if !outcome.rows.isEmpty {
+            if conversations != outcome.rows { conversations = outcome.rows }
+            if let selected = cache.selectedChat,
+               let row = outcome.rows.first(where: { $0.id == selected.id }), row != selected {
+                cache.selectedChat = row
+            }
+            chatStatus = ""
+            let unfollowed = unfollowedConversations
+            if unfollowed != cache.unfollowedRows { cache.unfollowedRows = unfollowed }
+        }
+    }
+
+    #if DEBUG
+    private static var debugSent = false
+    #endif
+
+
+    private func openSharedVideo(_ id: String) {
+        Task { @MainActor in
+            do {
+                let item = try await bridge.awemeDetail(id)
+                videoPlay = DYMessagePlay(item: item)
+                DYLiveModel.log("DDMSGVIDEO jump \(id) via=native kind=\(item.images.isEmpty ? "video" : "gallery\(item.images.count)")")
+            } catch {
+                DYLiveModel.log("DDMSGVIDEO detail fail \(id): \(error.localizedDescription)")
+            }
+        }
+    }
+
+
+
+    private func openConversationNative(_ row: DYConversationRow) async {
+        composerAttach?.cancel()
+        cache.selectedChat = row
+        chatDOMReady = true
+        chatPlaceholder = nil
+        navigation.openChat(row.id, from: nil)
+        composerAttachFailed = nil
+        composerAttach = Task { await attachComposer(row) }
+        await nativeChat.open(row.id)
+    }
+
+
+    private func attachComposer(_ row: DYConversationRow) async {
+        guard let web = chatModel.web, !row.stranger else { return }
+        let started = Date()
+        var result = await DYChatOpener.open(row, web: web)
+        if case .notReady = result, !Task.isCancelled, navigation.chatID == row.id {
+            let diag = (try? await web.evaluateJavaScript(#"location.pathname + ' items=' + document.querySelectorAll('[data-e2e="conversation-item"]').length + ' store=' + (window.conversationStore ? (window.conversationStore.conversationMap?.size ?? -1) : 'none') + ' ready=' + document.readyState + ' title=' + document.title.slice(0,20) + ' txt=' + JSON.stringify((document.body?.innerText || '').slice(0,60)) + ' scripts=' + document.scripts.length + ' vmok=' + !!window.__VMOK__ + ' pcim=' + Object.keys(window).some(k => k.startsWith('@pc-im')) + ' frozen=' + !!window.__ddFrozen + ' w=' + innerWidth + 'x' + innerHeight"#)) as? String ?? "-"
+
+            let res = (try? await web.evaluateJavaScript(#"""
+            JSON.stringify({
+              res: performance.getEntriesByType('resource').filter(e => /pcim|vmok|imapi|im\/|social/.test(e.name)).slice(-25).map(e => {
+                const u = new URL(e.name); return u.host.split('.')[0] + u.pathname.slice(-48) + ' s=' + (e.responseStatus ?? '?') + ' b=' + e.transferSize + ' ms=' + Math.round(e.duration);
+              }),
+              ck: document.cookie.split(';').map(c => c.split('=')[0].trim()).filter(Boolean).sort().join(','),
+              err: (window.__ddErrs || []).slice(-8),
+              ls: Object.keys(localStorage).filter(k => /im|chat|login|user/i.test(k)).slice(0, 20).join(',')
+            })
+            """#)) as? String ?? "-"
+            DYLiveModel.log("DDNATIVECHAT webdiag \(res)")
+
+            if let img = try? await web.takeSnapshot(configuration: nil), let png = img.pngData() {
+                try? png.write(to: FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0].appendingPathComponent("ddchatweb.png"))
+            }
+            DYLiveModel.log("DDNATIVECHAT attach notReady \(diag) → reload chat page")
+            web.load(URLRequest(url: URL(string: "https://www.douyin.com/chat")!))
+            try? await Task.sleep(for: .seconds(3))
+            guard !Task.isCancelled, navigation.chatID == row.id else { return }
+            result = await DYChatOpener.open(row, web: web)
+        }
+        guard !Task.isCancelled, navigation.chatID == row.id else { return }
+        if case .opened = result {
+            composer.setAccountScope(cache.accountScope)
+            await composer.refresh(web: web, id: row.id)
+            #if DEBUG
+
+            if let t = ProcessInfo.processInfo.environment["RETIK_CHATSEND"], !t.isEmpty, !Self.debugSent {
+                Self.debugSent = true
+                try? await Task.sleep(for: .seconds(2))
+                composer.edit(text: t, selection: NSRange(location: (t as NSString).length, length: 0))
+                try? await Task.sleep(for: .milliseconds(300))
+                await composer.perform(.send)
+                DYLiveModel.log("DDNATIVECHAT debug-send done err=\(composer.error ?? "-")")
+            }
+            #endif
+        }
+        if !composer.isConnected(to: row.id) { composerAttachFailed = row.id }
+        DYLiveModel.log("DDNATIVECHAT attach composer=\(composer.isConnected(to: row.id)) web=\(result) ms=\(Int(Date().timeIntervalSince(started) * 1000))")
+    }
+
+    private func openConversation(_ row: DYConversationRow) async {
+        if DYNativeChat.enabled, row.id.hasPrefix("conversation:") {
+            guard openingChat == nil, changingConversation == nil, !composer.working else { return }
+            await openConversationNative(row)
+            return
+        }
+        guard openingChat == nil, changingConversation == nil else {
+            DYLiveModel.log("DDCHAT open skip busy opening=\(openingChat ?? "-") changing=\(changingConversation ?? "-")"); return
+        }
+        let started = Date()
+        openingChat = row.id
+        defer { openingChat = nil }
+        guard !composer.working else { DYLiveModel.log("DDCHAT open skip composer-working"); return }
+        guard let web = chatModel.web else {
+            chatStatus = "私信页面还没准备好，请稍后再试"
+            DYLiveModel.log("DDCHAT open miss no-web")
+            return
+        }
+
+        chatDOMReady = false
+        chatPlaceholder = snapshotKey(for: row.id, web: web).flatMap { DYChatSnapshotCache.shared.image(for: $0) }
+        lastOpenUsedSnapshot = chatPlaceholder != nil
+        DYLiveModel.log("DDCHAT_SNAP open id=\(row.id.suffix(6)) hit=\(chatPlaceholder != nil)")
+        cache.selectedChat = row
+        navigation.openChat(row.id, from: nil)
+        var result = await DYChatOpener.open(row, web: web)
+        if case .notReady = result {
+            try? await Task.sleep(for: .milliseconds(1200))
+            result = await DYChatOpener.open(row, web: web)
+        }
+        switch result {
+        case .opened:
+            openedFromShare = false
+
+
+
+
+            let t1 = Date()
+            composer.setAccountScope(cache.accountScope)
+            await composer.refresh(web: web, id: row.id)
+            _ = await DYChatWebBridge.snapshot(web, headerInset: messageTopInset + Self.messageToolbarInset)
+            let settled = await DYChatOpener.settle(web)
+            guard navigation.chatID == row.id else { return }
+            chatDOMReady = true
+            chatPlaceholder = nil
+
+            Task { [weak web] in
+                try? await Task.sleep(for: .milliseconds(900))
+                guard let web, navigation.chatID == row.id, chatDOMReady else { return }
+                await captureChatSnapshot(row.id, web: web)
+            }
+            DYLiveModel.log("DDCHAT open stranger=\(row.stranger) ms=\(Int(Date().timeIntervalSince(started) * 1000)) prep_ms=\(Int(Date().timeIntervalSince(t1) * 1000)) settle=\(settled.frames)f/\(settled.ms)ms composer=\(composer.isConnected(to: row.id))")
+            Task { [weak web] in
+                guard let web else { return }
+                let shifts = await DYChatOpener.measureShifts(web)
+                DYLiveModel.log("DDCHAT_SHIFT id=\(row.id.suffix(6)) after_reveal=\(shifts)")
+            }
+        case .notReady:
+            chatStatus = "私信页面还没加载好，请稍后重试"
+            DYLiveModel.log("DDCHAT open miss dom-not-ready")
+            rollbackOpen()
+        case .notFound:
+            chatStatus = "会话位置已变化，正在刷新，请再点一次"
+            DYLiveModel.log("DDCHAT open miss not-found")
+            rollbackOpen()
+            await readConversations()
+        }
+    }
+
+
+    private func rollbackOpen() {
+        chatDOMReady = true
+        chatPlaceholder = nil
+        _ = navigation.back()
+        cache.selectedChat = nil
+        restoreConversationList()
+    }
+
+    private func openSharedConversation(_ receipt: DYForwardReceipt) async {
+        guard openingChat == nil else { return }
+        openingChat = "forwarded-share"
+        defer { openingChat = nil }
+        await cache.prepare()
+        guard cache.accountScope == receipt.accountScope else {
+            actionError = "登录账号已变化，请在消息列表中重新选择会话。"
+            return
+        }
+        guard !composer.working else { return }
+        navigation = DYMessageNavigation()
+        cache.selectedChat = nil
+        for _ in 0..<80 {
+            guard !Task.isCancelled, cache.accountScope == receipt.accountScope else { return }
+            if let web = chatModel.web, !web.isLoading {
+                await DYChatOpener.restoreList(web)
+                if let row = await DYChatOpener.openForwarded(receipt.contact, web: web),
+                   cache.accountScope == receipt.accountScope {
+                    cache.unhide(row.id)
+                    cache.selectedChat = row
+                    updateConversation(row)
+                    openedFromShare = true
+                    navigation.openChat(row.id, from: nil)
+                    return
+                }
+                break
+            }
+            do { try await Task.sleep(for: .milliseconds(250)) } catch { return }
+        }
+        shareOpenFailed = true
+    }
+
+    private func backFromMessage() {
+        DYLiveModel.log("DDCHAT back tap detail=\(navigation.hasDetail) opening=\(openingChat ?? "-") working=\(composer.working)")
+        guard navigation.hasDetail, openingChat == nil else { return }
+        #if DEBUG
+        let started = Date()
+        #endif
+        Task {
+            guard !composer.working else { return }
+            openedFromShare = false
+            let wasChat = navigation.isChat
+            if navigation.back() { return }
+            #if DEBUG
+            DYLiveModel.log("DDCHAT_TIMING back_native_ms=\(Int(Date().timeIntervalSince(started) * 1000))")
+            #endif
+            guard wasChat else { return }
+            restoreConversationList()
+        }
+    }
+
+    private func restoreConversationList() {
+
+        let leaving = chatDOMReady ? cache.selectedChat?.id : nil
+        chatDOMReady = true
+        chatPlaceholder = nil
+        let wasStranger = cache.selectedChat?.stranger == true
+        cache.selectedChat = nil
+        chatModel.web?.endEditing(true)
+        DYChatMedia.silence(chatModel.web, reason: "chat-back")
+        Task {
+            if let web = chatModel.web {
+
+                if let leaving { await captureChatSnapshot(leaving, web: web) }
+                await DYChatOpener.restoreList(web, collapseStrangerPanel: wasStranger)
+            }
+            await readConversations()
+        }
+    }
+
+    private func snapshotKey(for chatID: String, web: WKWebView) -> DYChatSnapshotCache.Key? {
+        DYChatSnapshotCache.shared.key(scope: cache.accountScope, chatID: chatID, size: web.bounds.size, dark: scheme == .dark)
+    }
+
+    private func captureChatSnapshot(_ chatID: String, web: WKWebView) async {
+        guard let key = snapshotKey(for: chatID, web: web) else { return }
+        await DYChatSnapshotCache.shared.capture(web, key: key)
+    }
+
+    private func selectCategory(_ route: DYMsgRoute) {
+        guard openingChat == nil, !composer.working else { return }
+        openedFromShare = false
+        visitedRoutes.insert(route)
+        let wasChat = navigation.isChat
+        navigation.select(route)
+        if wasChat { restoreConversationList() }
+    }
+
+
+    private var detailPane: some View {
+        ZStack {
+            ForEach([DYMsgRoute.interactive, .fans, .system, .stranger], id: \.self) { route in
+                if visitedRoutes.contains(route) {
+                    let visible = !navigation.isChat && navigation.category == route
+                    let active = visible
+                    Group {
+                        if route == .stranger {
+                            DYStrangerListScreen(isActive: active, embedded: true, topInset: messageTopInset,
+                                onOpen: { row in navigation.openChat(row.id, from: .stranger) },
+                                onOpeningChanged: { openingChat = $0 ? "stranger" : nil })
+                        } else {
+                            DYNoticeListScreen(bridge: bridge, route: route, onWeb: onWeb,
+                                onViewedGroup: { group in viewedGroups[route, default: []].insert(group) },
+                                isActive: active, embedded: true, topInset: messageTopInset,
+                                selectedGroup: Binding(
+                                    get: { selectedNoticeGroups[route] ?? route.filters.first ?? .all },
+                                    set: { selectedNoticeGroups[route] = $0 }))
+                        }
+                    }
+                    .offset(x: !sidebarVisible && !reduceMotion && navigation.isChat && navigation.category == route
+                        ? (layoutDirection == .rightToLeft ? 1 : -1) * messageSize.width * 0.18 : 0)
+                    .opacity(visible ? 1 : 0)
+                    .animation(sidebarVisible ? nil : .easeInOut(duration: reduceMotion ? 0.12 : 0.26), value: navigation.isChat)
+                    .allowsHitTesting(active)
+                    .accessibilityElement(children: .contain)
+                    .accessibilityHidden(!active)
+                }
+            }
+            chatPane
+                .offset(x: !sidebarVisible && !reduceMotion && navigation.category != nil && !navigation.isChat
+                    ? (layoutDirection == .rightToLeft ? -1 : 1) * messageSize.width : 0)
+                .opacity(navigation.isChat ? 1 : 0.001)
+                .animation(sidebarVisible ? nil : .easeInOut(duration: reduceMotion ? 0.12 : 0.26), value: navigation.isChat)
+                .allowsHitTesting(navigation.isChat)
+                .accessibilityHidden(!navigation.isChat)
+        }
+    }
+
+    private var chatPane: some View {
+        ZStack(alignment: .topLeading) {
+            Color.ddMessageChatBackground
+            DYChatWebSurface(model: chatModel, active: chatSurfaceActive)
+                .padding(.bottom, chatKeyboardOverlap)
+
+                .animation(nil, value: chatKeyboardOverlap)
+
+                .opacity(DYNativeChat.enabled ? 0.001 : (chatDOMReady ? 1 : 0))
+                .allowsHitTesting(!DYNativeChat.enabled)
+                .accessibilityHidden(DYNativeChat.enabled)
+                .accessibilityIdentifier("douyin.messages.chat.detail")
+                .accessibilityValue(lastOpenUsedSnapshot ? "snapshot" : "fresh")
+            if DYNativeChat.enabled, navigation.isChat, let row = selectedChat {
+                Color.ddMessageChatBackground
+                DYNativeChatView(model: nativeChat, row: row,
+                    topInset: messageTopInset + 72,
+                    bottomInset: max(composerBarHeight, composer.height) + composer.bottomInset + 12 + chatKeyboardOverlap,
+                    onVideo: { id in openSharedVideo(id) },
+                    onPhoto: { urls, i in photo = DYPhotoViewerTarget(urls: urls, start: i) },
+                    onPhotoData: { img in
+                        if let d = img.jpegData(compressionQuality: 0.95) {
+                            photo = DYPhotoViewerTarget(urls: [URL(string: "about:blank")!], start: 0, fallbacks: [d])
+                        }
+                    },
+                    onProfile: row.kind == 1 && !(row.sec ?? "").isEmpty
+                        ? { chatAuthor = .init(name: row.name, avatar: row.avatar, secUid: row.sec) } : nil)
+            }
+            if !DYNativeChat.enabled, !chatDOMReady, navigation.isChat {
+
+
+                ZStack(alignment: .topLeading) {
+                    Color.ddMessageChatBackground
+                    if let chatPlaceholder {
+                        Image(uiImage: chatPlaceholder)
+                            .resizable()
+                            .frame(width: chatPlaceholder.size.width, height: chatPlaceholder.size.height)
+                            .accessibilityIdentifier("douyin.messages.chat.snapshot")
+                    } else {
+                        ProgressView().tint(.primary)
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    }
+                }
+                .transition(.opacity)
+                .allowsHitTesting(true)
+            }
+            if navigation.isChat, let row = selectedChat {
+                let author: DYAweme.Author? = row.kind == 1 && !(row.sec ?? "").isEmpty
+                    ? .init(name: row.name, avatar: row.avatar, secUid: row.sec) : nil
+            }
+        }
+        .overlay(alignment: .bottom) {
+            if DYNativeChat.enabled, navigation.isChat, !composer.isConnected(to: navigation.chatID) {
+                Group {
+                    if let id = navigation.chatID, composerAttachFailed == id, let row = cache.selectedChat, row.id == id {
+                        Button {
+                            composerAttachFailed = nil
+                            composerAttach?.cancel()
+                            composerAttach = Task { await attachComposer(row) }
+                        } label: {
+                            Label("输入框没连上，点此重试", systemImage: "arrow.clockwise").font(.footnote)
+                        }
+                        .accessibilityIdentifier("douyin.messages.composer.retry")
+                    } else {
+                        HStack(spacing: 8) { ProgressView(); Text("输入框连接中…").font(.footnote).foregroundStyle(.secondary) }
+                    }
+                }
+                    .padding(.horizontal, 16).padding(.vertical, 12)
+                    .glassEffect(.regular, in: .capsule)
+                    .padding(.bottom, composer.bottomInset + chatKeyboardOverlap)
+                    .accessibilityIdentifier("douyin.messages.composer.connecting")
+            }
+            if composer.isConnected(to: navigation.chatID) {
+                DYChatComposer(model: composer, active: navigation.isChat && openingChat == nil)
+                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { composerBarHeight = $0 }
+                    .padding(.horizontal, 16).padding(.bottom, composer.bottomInset + chatKeyboardOverlap)
+            }
+        }
+        .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { chatPaneFrame = $0 }
+        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillChangeFrameNotification)) { noteKeyboard($0) }
+        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { noteKeyboard($0, hidden: true) }
+        .accessibilityElement(children: .contain)
+    }
+
+
+
+    static let conversationsJS = #"""
+    (() => {
+      const accountScope = window.__ddAccountScope || '';
+      const inStranger = e => !!e.closest('[class*="StrangerConversationList"]');
+      const badgeOf = e => {
+        const b = e.querySelector('[class*="UnReadCount"].semi-badge, [class*="digitsNumber"], [class*="badge-count"]');
+        if (b && b.textContent.trim()) return b.textContent.trim();
+        return e.querySelector('[class*="UnReadCount"], [class*="badge-dot"]') ? '•' : '';
+      };
+      const convOf = e => {
+        const k = Object.keys(e).find(k => k.startsWith('__reactFiber'));
+        let f = k ? e[k] : null;
+        for (let i = 0; f && i < 6; i++, f = f.return) if (f.memoizedProps?.conversation) return f.memoizedProps.conversation;
+        return null;
+      };
+      const normal = [...document.querySelectorAll('[data-e2e="conversation-item"]')].filter(e => !inStranger(e));
+      const box = document.querySelector('[class*="conversationStrangerBoxwrapper"]');
+      const rows = normal.map((e, i) => [e, i, false]).concat(box ? [[box, 0, true]] : []);
+      const extracted = rows.map(([e, idx, stranger]) => {
+        const txt = s => e.querySelector(s)?.textContent?.trim() || '';
+        const name = stranger
+          ? (txt('[class*="StrangerBoxtitle"]') || '陌生人消息')
+          : (txt('[class="conversationConversationItemtitle"]') || e.innerText.split('\n')[0].trim());
+        const avatar = e.querySelector('img')?.src || null;
+        const preview = txt('[class*="HinttextBox"]') || txt('[class*="StrangerBoxdesc"]') || txt('[class*="ConversationItemDescleft"]');
+        const time = txt('[class*="timeStr"]') || txt('[class*="TimeStr"]');
+        const c = stranger ? null : convOf(e);
+        const lastMessage = c?.lastVisibleMessage || c?.lastMessage;
+        const created = Number(c?.lastVisibleMessage?.createdAt || c?.lastMessage?.createdAt);
+        const messageID = lastMessage?.serverId || lastMessage?.clientId || lastMessage?.id;
+        const lastMessageID = messageID == null ? null : String(messageID);
+        const lastMessageTime = Number.isFinite(created) && created > 0 ? (created > 1e11 ? created / 1000 : created) : null;
+        const id = stranger ? 'stranger-aggregate' : typeof c?.id === 'string' && c.id ? 'conversation:' + c.id : name + '|' + (avatar || '') + '|' + stranger;
+        const flame = e.querySelector('[class*="commonStreakstreakContainer"]');
+        const streak = flame ? {text:flame.textContent.trim(),icon:flame.querySelector('img')?.src || null} : null;
+        return { id, name, avatar, preview, time, badge: badgeOf(e), index: String(idx), stranger, streak, lastMessageTime, lastMessageID,
+                 isPinned: String(e.className || '').includes('isStickOnTop'),
+                 kind: c ? Number(c.type) : null, sec: c?.toParticipantSecUserId || null };
+      }).filter(x => x.name);
+      let state = window.__ddConversationDelta;
+      if (!state || state.scope !== accountScope) state = window.__ddConversationDelta = {
+        scope: accountScope, baseline: new Map(), sequence: 0, nonce: Date.now() + '-' + Math.random(), pending: null
+      };
+      const pending = new Map(state.baseline), changed = [];
+      for (const row of extracted) {
+        const fingerprint = JSON.stringify(row);
+        if (state.baseline.get(row.id) !== fingerprint) changed.push(row);
+        pending.set(row.id, fingerprint);
+      }
+      const revision = state.nonce + ':' + (++state.sequence);
+      state.pending = {revision, rows: pending};
+      return JSON.stringify({items: changed, revision, visible: extracted.length});
+    })()
+    """#
+
+
+    static let conversationsAckJS = #"""
+    const state = window.__ddConversationDelta;
+    if (!state?.pending || state.pending.revision !== revision) return false;
+    state.baseline = state.pending.rows; state.pending = null;
+    return true;
+    """#
+
+    struct ConversationDelta: Decodable {
+        let items: [DYConversationRow]
+        let revision: String
+        let visible: Int
+    }
+
+
+    private static let scrollConversationsJS = #"""
+    const root = document.querySelector('[class*="ConversationListwrapper"]');
+    if (!root) return 'none';
+    const list = [root, ...root.querySelectorAll('div')].find(e => e.scrollHeight > e.clientHeight + 5 && !e.closest('[class*="StrangerConversationList"]'));
+    if (!list) return 'none';
+    if (list.scrollTop + list.clientHeight >= list.scrollHeight - 2) {
+      list.dispatchEvent(new Event('scroll', { bubbles: true }));
+      return 'bottom';
+    }
+    list.scrollTop += Math.max(200, list.clientHeight * 0.8);
+    list.dispatchEvent(new Event('scroll', { bubbles: true }));
+    return 'moved';
+    """#
+    private static let scrollConversationsTopJS = #"""
+    const root = document.querySelector('[class*="ConversationListwrapper"]');
+    const list = root && [root, ...root.querySelectorAll('div')].find(e => e.scrollHeight > e.clientHeight + 5 && !e.closest('[class*="StrangerConversationList"]'));
+    if (list) { list.scrollTop = 0; list.dispatchEvent(new Event('scroll', { bubbles: true })); }
+    return !!list;
+    """#
+
+    private var root: some View {
+        VStack(spacing: 0) {
+            HStack {
+                Text("消息").font(compactSidebar ? .headline : .title2.weight(.semibold))
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, 20)
+            .frame(height: theme.messages.headerHeight)
+            .padding(.top, messageTopInset)
+            .background(theme.messages.sidebarTint)
+            .accessibilityIdentifier("douyin.messages.list.title")
+            Divider()
+            List {
+                Group {
+                    friendStrip
+                    if #unavailable(iOS 27.1) { categoryStrip }
+                    conversationRows
+                    if let error, recent.isEmpty {
+                        VStack(spacing: 10) {
+                            Text(error).font(.footnote).foregroundStyle(Color.primary.opacity(0.7)).multilineTextAlignment(.center)
+                            Button("重试") { Task { await loadRoot() } }.buttonStyle(.bordered)
+                        }
+                        .padding(24)
+                    }
+                }
+                .listRowInsets(EdgeInsets())
+                .listRowSeparator(.hidden)
+                .listRowBackground(Color.clear)
+            }
+            .listStyle(.plain)
+            .scrollEdgeEffectHidden(true, for: .all)
+            .scrollContentBackground(.hidden)
+            .scrollIndicators(.hidden)
+            .accessibilityIdentifier("douyin.messages.list")
+            .transformAnchorPreference(key: DYMessageRowBoundsKey.self, value: .bounds) { bounds, viewport in
+                bounds["viewport"] = viewport
+            }
+            .refreshable { await loadRoot() }
+        }
+        .background(theme.messages.sidebarTint)
+        .foregroundStyle(Color.primary)
+    }
+
+    @ViewBuilder
+    private var friendStrip: some View {
+        if !friends.isEmpty {
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(alignment: .top, spacing: 16) {
+                    ForEach(friends) { p in
+                        Button { openFriend(p) } label: {
+                            VStack(spacing: 6) {
+                                CachedAsyncImage(url: p.avatar.flatMap(URL.init(string:))) { img in
+                                    img.resizable().scaledToFill()
+                                } placeholder: {
+                                    Circle().fill(Color.primary.opacity(0.1))
+                                }
+                                .frame(width: 58, height: 58)
+                                .clipShape(Circle())
+                                .overlay(Circle().stroke(Color.primary.opacity(0.18), lineWidth: 1))
+                                Text(p.name)
+                                    .font(.caption)
+                                    .foregroundStyle(Color.primary.opacity(0.85))
+                                    .lineLimit(1)
+                                    .frame(width: 64)
+                            }
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+                .padding(.horizontal, 16)
+                .padding(.vertical, 12)
+            }
+
+            .scrollClipDisabled(false)
+            .clipped()
+        }
+    }
+
+    private var categoryStrip: some View {
+        Group {
+            if compactSidebar {
+                Menu {
+                    Button("互动消息", systemImage: "heart") { selectCategory(.interactive) }
+                    Button("粉丝消息", systemImage: "person") { selectCategory(.fans) }
+                    Button("系统消息", systemImage: "bell") { selectCategory(.system) }
+                    Button("陌生人消息", systemImage: "person.crop.circle.badge.questionmark") { selectCategory(.stranger) }
+                } label: {
+                    VStack(spacing: 5) {
+                        Image(systemName: "square.grid.2x2").font(.title3)
+                        Text("消息分类").font(.caption2)
+                    }
+                    .frame(maxWidth: .infinity, minHeight: 64)
+                }
+                .accessibilityIdentifier("douyin.messages.categories")
+            } else {
+                HStack(alignment: .top, spacing: 0) {
+                    category(.interactive, icon: "heart.fill", tint: .pink,
+                        badge: (counts[DYNoticeGroup.comment.rawValue] ?? 0) + (counts[DYNoticeGroup.digg.rawValue] ?? 0))
+                    category(.fans, icon: "person.fill", tint: .blue, badge: counts[DYNoticeGroup.fans.rawValue] ?? 0)
+                    category(.system, icon: "bell.fill", tint: .gray, badge: counts[DYNoticeGroup.system.rawValue] ?? 0)
+                    category(.stranger, icon: "person.crop.circle.badge.questionmark", tint: .orange, badge: strangerBadge)
+                }
+                .padding(.horizontal, 8).padding(.vertical, 10)
+            }
+        }
+        .buttonStyle(.plain)
+    }
+
+    private var isClassicChrome: Bool { chromeModeRaw == DDChromeMode.duoClassic.rawValue }
+
+
+    private var classicCategoryCapsule: some View {
+        VStack(spacing: theme.media.actionItemSpacing) {
+            railItem(.interactive, icon: "heart", title: "互动",
+                     badge: (counts[DYNoticeGroup.comment.rawValue] ?? 0) + (counts[DYNoticeGroup.digg.rawValue] ?? 0))
+            railItem(.fans, icon: "person", title: "粉丝", badge: counts[DYNoticeGroup.fans.rawValue] ?? 0)
+            railItem(.system, icon: "bell", title: "系统", badge: counts[DYNoticeGroup.system.rawValue] ?? 0)
+            railItem(.stranger, icon: "person.crop.circle.badge.questionmark", title: "陌生人", badge: strangerBadge)
+            if navigation.isChat { chatMoreRailButton }
+        }
+        .padding(.vertical, 8)
+        .frame(width: Self.railWidth)
+        .glassEffect(.regular, in: .capsule)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("douyin.messages.rail")
+    }
+
+    private var chatMoreRailButton: some View {
+        railButton(icon: "ellipsis", title: "更多", selected: showChatOptions, badge: 0,
+                   id: "douyin.messages.more") { showChatOptions = true }
+            .popover(isPresented: $showChatOptions) {
+                if let web = chatModel.web, let id = navigation.chatID {
+                    DYChatOptionsPopover(web: web, conversationID: id) {
+                        Task { await readConversations() }
+                    }
+                    .presentationCompactAdaptation(.popover)
+                }
+            }
+            .onChange(of: showChatOptions) { _, showing in
+                if !showing, let web = chatModel.web, let id = navigation.chatID {
+                    Task { await DYChatWebBridge.closeOptions(web, id: id) }
+                }
+            }
+    }
+
+    private var rootBackButton: some View {
+        Button("返回", systemImage: "chevron.backward") { if let onClose { onClose() } else { dismissRoot() } }
+            .labelStyle(.iconOnly)
+            .tint(.primary)
+            .frame(minWidth: 44, minHeight: 44)
+            .accessibilityIdentifier("douyin.messages.close")
+    }
+
+    private var detailBackButton: some View {
+        Button("返回", systemImage: "chevron.backward", action: backFromMessage)
+            .labelStyle(.iconOnly)
+            .tint(.primary)
+            .frame(minWidth: 44, minHeight: 44)
+            .disabled(openingChat != nil)
+            .accessibilityIdentifier("douyin.messages.back")
+    }
+
+
+    private var categoryRail: some View {
+        VStack(spacing: 6) {
+            railCategory(.interactive, icon: "heart.fill",
+                         badge: (counts[DYNoticeGroup.comment.rawValue] ?? 0) + (counts[DYNoticeGroup.digg.rawValue] ?? 0))
+            railCategory(.fans, icon: "person.fill", badge: counts[DYNoticeGroup.fans.rawValue] ?? 0)
+            railCategory(.system, icon: "bell.fill", badge: counts[DYNoticeGroup.system.rawValue] ?? 0)
+            railCategory(.stranger, icon: "person.crop.circle.badge.questionmark", badge: strangerBadge)
+        }
+        .padding(.vertical, 4)
+    }
+
+    private func railCategory(_ route: DYMsgRoute, icon: String, badge: Int) -> some View {
+        let selected = navigation.category == route
+        return Button { selectCategory(route) } label: {
+            Image(systemName: icon)
+                .font(.system(size: 17, weight: .semibold))
+                .foregroundStyle(selected ? theme.accent.color(for: scheme) : Color.primary)
+                .frame(width: 44, height: 44)
+                .contentShape(.rect)
+                .overlay(alignment: .topTrailing) {
+                    if badge > 0 {
+                        Text(badge > 99 ? "99+" : String(badge)).font(.system(size: 9, weight: .bold)).foregroundStyle(.white)
+                            .padding(.horizontal, 4).padding(.vertical, 1.5)
+                            .background(theme.accent.color(for: scheme), in: .capsule)
+                            .offset(x: 2, y: 2)
+                    }
+                }
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(route == .system ? "系统消息" : route.title)
+        .accessibilityValue(badge > 0 ? "\(badge) 条未读" : "")
+        .accessibilityIdentifier("douyin.messages.rail.\(route)")
+    }
+
+    private func category(_ route: DYMsgRoute, icon: String, tint: Color, badge: Int) -> some View {
+        Button { selectCategory(route) } label: {
+            VStack(spacing: 7) {
+                Image(systemName: icon).font(.system(size: 17, weight: .semibold))
+                    .foregroundStyle(.white).frame(width: 34, height: 34)
+                    .background(tint, in: .circle)
+                    .overlay(alignment: .topTrailing) {
+                        if badge > 0 {
+                            Text(badge > 99 ? "99+" : String(badge)).font(.system(size: 9, weight: .bold)).foregroundStyle(.white)
+                                .padding(.horizontal, 4).padding(.vertical, 2)
+                                .background(theme.accent.color(for: scheme), in: .capsule)
+                                .offset(x: 8, y: -4)
+                        }
+                    }
+                Text(route == .system ? "系统消息" : route.title).font(.caption2)
+                    .lineLimit(1).minimumScaleFactor(0.8)
+                    .foregroundStyle(navigation.category == route ? theme.accent.color(for: scheme) : .primary)
+            }
+            .frame(maxWidth: .infinity, minHeight: 58)
+            .contentShape(.rect)
+        }
+        .accessibilityIdentifier("douyin.messages.\(route)")
+        .accessibilityValue(badge > 0 ? "\(badge) 条未读" : "")
+    }
+
+    private func loadRoot() async {
+        guard !loading else { return }
+        loading = true
+        defer { loading = false }
+        let t0 = Date()
+        let cache = DYMessageCache.shared
+        await cache.prepare()
+        let tPrep = Int(Date().timeIntervalSince(t0) * 1000)
+
+        counts = cache.snapshot.counts
+        friends = DYPeopleCache.shared.hasFriendsSnapshot ? DYPeopleCache.shared.friends : cache.snapshot.friends
+        if conversations != cache.snapshot.conversations {
+            conversations = cache.snapshot.conversations.sorted(by: DYConversationRow.byTimeDesc)
+        }
+        recent = cache.page(700)?.items ?? []
+
+        DYLiveModel.log("DDMSGROOT cached_ms=\(Int(Date().timeIntervalSince(t0) * 1000)) prepare_ms=\(tPrep) chats=\(conversations.count) recent=\(recent.count)")
+        #if DEBUG
+        if DYMessageFixture.enabled { return }
+        #endif
+        DYLiveModel.log("DDMSGCACHE restore root=\(recent.count) chats=\(conversations.count) friends=\(friends.count)")
+        if let groups = try? await bridge.noticeCounts() {
+            counts = cache.applyReadMask(Dictionary(groups.map { ($0.group, $0.count) }, uniquingKeysWith: { a, _ in a }))
+            cache.snapshot.counts = counts
+        }
+        do {
+            recent = try await cache.refresh(700, bridge: bridge).items
+            error = nil
+        } catch {
+            if recent.isEmpty { self.error = error.localizedDescription }
+        }
+        if !DYPeopleCache.shared.hasFriendsSnapshot {
+
+            let fetched = (try? await bridge.followingUsers().items) ?? []
+            if !fetched.isEmpty {
+                DYPeopleCache.shared.mergeFriends(fetched, scope: cache.accountScope, complete: true)
+                friends = DYPeopleCache.shared.friends
+                cache.snapshot.friends = friends
+            }
+        } else if friends != DYPeopleCache.shared.friends {
+            friends = DYPeopleCache.shared.friends
+        }
+        if friends.isEmpty {
+
+            let fallback = DYPeopleCache.shared.contacts
+                .filter { $0.kind == 1 && !($0.secUid ?? "").isEmpty }
+                .prefix(20)
+                .map { DYFriend(name: $0.name, avatar: $0.avatar, secUid: $0.secUid ?? "") }
+            if !fallback.isEmpty { friends = Array(fallback) }
+            DYLiveModel.log("DDMSGFRIENDS atlist=empty fallbackContacts=\(friends.count)")
+        }
+        cache.save()
+    }
+
+
+    private func openFriend(_ f: DYFriend) {
+        guard !f.secUid.isEmpty else { return }
+        chatAuthor = .init(name: f.name, avatar: f.avatar, secUid: f.secUid)
+    }
+
+
+    private func openUser(sec: String) {
+        guard !sec.isEmpty, chatAuthor?.secUid != sec else { return }
+        let row = (conversations + cache.strangerRows + cache.unfollowedRows).first { $0.sec == sec }
+        let friend = friends.first { $0.secUid == sec }
+        chatAuthor = .init(name: row?.name ?? friend?.name ?? "", avatar: row?.avatar ?? friend?.avatar, secUid: sec)
+        DYLiveModel.log("DDMSGUSER open native author sec=\(sec.prefix(12)) known=\(row != nil || friend != nil)")
+    }
+}
+
+
+
+struct DYNoticeListScreen: View {
+    let bridge: DouyinBridge
+    let route: DYMsgRoute
+    let onWeb: (URL) -> Void
+    let onViewedGroup: (Int) -> Void
+    let isActive: Bool
+    let embedded: Bool
+    var selectedGroup: Binding<DYNoticeGroup>? = nil
+
+
+    var topInset: CGFloat = 0
+    @Environment(\.appTheme) private var theme
+    @Environment(\.colorScheme) private var scheme
+    @ObservedObject private var emojiStore = DYEmojiStore.shared
+
+    @State private var group: DYNoticeGroup
+    @State private var items: [DYNotice] = []
+    @State private var maxTime = 0
+    @State private var hasMore = true
+    @State private var loading = false
+    @State private var error: String?
+    @State private var author: DYAweme.Author?
+    @State private var player: DYMessagePlay?
+    @State private var opening = false
+    @State private var loadGen = 0
+    @State private var loadedGroup: DYNoticeGroup?
+    @State private var activationGeneration = 0
+
+    @State private var expanded: Set<String> = []
+    @State private var truncated: Set<String> = []
+
+    @State private var replying: DYNotice?
+    @State private var replyDraft = ""
+    @State private var replySending = false
+    @State private var replyErr: String?
+    @State private var showRelogin = false
+    @State private var replied: Set<String> = []
+
+    @State private var diggList: String?
+    @State private var approved: Set<String> = []
+    @State private var toast: String?
+    @FocusState private var replyFocused: Bool
+
+    @State private var replyKeyboardInset: CGFloat = 0
+
+    init(bridge: DouyinBridge, route: DYMsgRoute, onWeb: @escaping (URL) -> Void, onViewedGroup: @escaping (Int) -> Void,
+         isActive: Bool = true, embedded: Bool = false, topInset: CGFloat = 0,
+         selectedGroup: Binding<DYNoticeGroup>? = nil) {
+        self.topInset = topInset
+        self.selectedGroup = selectedGroup
+        self.bridge = bridge
+        self.route = route
+        self.onWeb = onWeb
+        self.onViewedGroup = onViewedGroup
+        self.isActive = isActive
+        self.embedded = embedded
+        let group = selectedGroup?.wrappedValue ?? route.filters.first ?? .all
+        _group = State(initialValue: group)
+        let cached = DYMessageCache.shared.page(group.requestGroup)
+        _items = State(initialValue: cached?.items ?? [])
+        _maxTime = State(initialValue: cached?.maxTime ?? 0)
+        _hasMore = State(initialValue: cached?.hasMore ?? true)
+    }
+
+    var body: some View {
+        presentedList.frame(maxWidth: .infinity, maxHeight: .infinity)
+        .overlay { if opening { ProgressView().tint(.primary) } }
+        .background(Color.ddBackground.ignoresSafeArea())
+        .dyReloginSheet(isPresented: $showRelogin, bridge: bridge) { ok in
+            replyErr = ok ? "已核验账号资料；评论权限未确认，草稿已保留，请勿连续重发" : "未完成账号核验；原登录和草稿未自动清理"
+        }
+
+        .foregroundStyle(Color.primary)
+        .task(id: "\(group.rawValue):\(isActive)") {
+            guard isActive else { return }
+
+            (route.readGroups + group.extraReadGroups).forEach { onViewedGroup($0) }
+            if loadedGroup != group {
+                let requested = group
+                await reload(reset: true)
+                if !Task.isCancelled { loadedGroup = requested }
+            }
+            #if DEBUG
+            if ProcessInfo.processInfo.environment["RETIK_READ_AUDIT"] == "1", let values = try? await bridge.noticeCounts() {
+                DYLiveModel.log("DDREADAUDIT inside-category " + values.map { "\($0.group)=\($0.count)" }.joined(separator: ","))
+            }
+            #endif
+        }
+        .task(id: isActive) { if isActive { await emojiStore.load(bridge: bridge) } }
+        .onChange(of: isActive) { _, active in
+            activationGeneration += 1
+            if !active { replyFocused = false }
+        }
+        .onChange(of: group) { _, next in
+            if selectedGroup?.wrappedValue != next { selectedGroup?.wrappedValue = next }
+        }
+        .onChange(of: selectedGroup?.wrappedValue) { _, next in
+            guard let next, next != group else { return }
+            group = next
+        }
+        .sheet(item: $author) { a in
+            NavigationStack {
+                DYAuthorScreen(bridge: bridge, author: a, onWeb: onWeb)
+            }
+            .presentationDetents([.medium, .large])
+            .presentationBackground(Color.ddBackground)
+        }
+        .sheet(item: Binding(get: { diggList.map { DYMoveRequest(ids: [$0]) } }, set: { diggList = $0?.ids.first })) { r in
+            DYDiggUsersScreen(bridge: bridge, awemeID: r.ids[0]) { a in diggList = nil; author = a }
+        }
+        .fullScreenCover(item: $player) { p in
+            DYListPlayer(bridge: bridge, title: p.item.desc.isEmpty ? "视频" : p.item.desc, items: [p.item], start: 0,
+                         onAuthor: { author = $0.author }, commentFocus: p.focus, hardStopOnDismiss: true)
+        }
+        .safeAreaInset(edge: .bottom) { if replying != nil { replyBar.padding(.bottom, replyKeyboardInset) } }
+        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillChangeFrameNotification)) { note in
+            setReplyKeyboard(note, hidden: false)
+        }
+        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { note in
+            setReplyKeyboard(note, hidden: true)
+        }
+        .overlay(alignment: .bottom) {
+            if let t = toast {
+                Text(t).font(.footnote.weight(.medium)).foregroundStyle(.white)
+                    .padding(.horizontal, 14).padding(.vertical, 8)
+                    .background(Capsule().fill(.black.opacity(0.7)))
+                    .padding(.bottom, replying == nil ? 40 : 120)
+                    .allowsHitTesting(false)
+            }
+        }
+    }
+
+
+
+    @ViewBuilder
+    private var presentedList: some View {
+        if embedded {
+            VStack(spacing: 0) {
+                HStack {
+                    Spacer(minLength: 0)
+                    if route.filters.count > 1 {
+                        Menu { filterChoices } label: {
+                            HStack(spacing: 6) {
+                                Text(route.filterTitle(group))
+                                Image(systemName: "chevron.down").font(.caption)
+                            }
+                            .font(.headline)
+                            .padding(.vertical, 14)
+                            .contentShape(Rectangle())
+                        }
+                        .accessibilityIdentifier("douyin.notice.filter")
+                    } else {
+                        Text(route.title).font(.headline).padding(.vertical, 14)
+                    }
+                    Spacer(minLength: 0)
+                }
+                .frame(minHeight: theme.messages.headerHeight)
+                .padding(.top, topInset)
+                .background(Color.ddBackground)
+                Divider()
+                list
+            }
+        } else {
+            list
+                .navigationTitle(route.filterTitle(group))
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbarTitleMenu { filterChoices }
+        }
+    }
+
+    private var filterChoices: some View {
+        ForEach(route.filters) { g in
+            Button { group = g } label: {
+                if g == group { Label(route.filterTitle(g), systemImage: "checkmark") }
+                else { Text(route.filterTitle(g)) }
+            }
+            .accessibilityIdentifier("douyin.notice.filter.\(g.rawValue)")
+        }
+    }
+
+
+    private func setReplyKeyboard(_ note: Notification, hidden: Bool) {
+        var overlap: CGFloat = 0
+        if !hidden, let frame = note.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect, frame.height > 1 {
+            let window = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+                .flatMap(\.windows).first { $0.isKeyWindow }
+            overlap = max(0, frame.height - (window?.safeAreaInsets.bottom ?? 0))
+        }
+        let next = overlap > 0.5 ? overlap : 0
+        guard abs(next - replyKeyboardInset) > 0.5 else { return }
+        let duration = (note.userInfo?[UIResponder.keyboardAnimationDurationUserInfoKey] as? Double) ?? 0.25
+        withAnimation(.easeOut(duration: min(max(duration, 0.12), 0.35))) { replyKeyboardInset = next }
+    }
+
+    private var replyBar: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            if let n = replying {
+                HStack(spacing: 6) {
+                    Text("回复 @\(n.name.isEmpty ? "抖音用户" : n.name)").font(.caption).foregroundStyle(Color.primary.opacity(0.6)).lineLimit(1)
+                    Spacer()
+                    Button { closeReply() } label: { Image(systemName: "xmark.circle.fill").font(.caption) }
+                        .buttonStyle(.plain).foregroundStyle(Color.primary.opacity(0.6))
+                        .accessibilityIdentifier("douyin.notice.reply.cancel")
+                }
+            }
+            if replyErr == DYCommentPanel.waitSignText {
+                DYSignWaitHint(bridge: bridge, color: .red).accessibilityIdentifier("douyin.notice.reply.err")
+                    .onReceive(bridge.$signReady) { ok in
+                        guard ok else { return }
+                        replyErr = DYCommentPanel.signDoneText
+                        Task { @MainActor in try? await Task.sleep(for: .seconds(3)); if replyErr == DYCommentPanel.signDoneText { replyErr = nil } }
+                    }
+            } else if let e = replyErr {
+                Text(e).font(.caption2).foregroundStyle(e == DYCommentPanel.signDoneText ? .green : .red).accessibilityIdentifier("douyin.notice.reply.err")
+            }
+            HStack(spacing: 8) {
+                TextField("回复评论…", text: $replyDraft, axis: .vertical)
+                    .lineLimit(1...4)
+                    .focused($replyFocused)
+                    .padding(.horizontal, 12).padding(.vertical, 8)
+                    .background(Capsule().fill(Color.primary.opacity(0.1)))
+                    .accessibilityIdentifier("douyin.notice.reply.input")
+                if replyFocused {
+                    Button { replyFocused = false } label: {
+                        Image(systemName: "keyboard.chevron.compact.down").font(.body)
+                    }
+                    .buttonStyle(.plain).foregroundStyle(.white.opacity(0.7))
+                    .accessibilityLabel("收起键盘")
+                }
+                let empty = replyDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                Button { Task { await sendReply() } } label: {
+                    if replySending { ProgressView().controlSize(.small).tint(.primary) }
+                    else { Image(systemName: "paperplane.fill").font(.body.weight(.semibold)) }
+                }
+                .buttonStyle(.plain)
+                .foregroundStyle(empty ? Color.primary.opacity(0.35) : Color.primary)
+                .disabled(empty || replySending)
+                .accessibilityIdentifier("douyin.notice.reply.send")
+            }
+        }
+        .padding(.horizontal, 14).padding(.vertical, 10)
+        .background(.ultraThinMaterial)
+
+    }
+
+    private func startReply(_ n: DYNotice) {
+
+        if n.commentFocus != nil {
+            DYLiveModel.log("DDNOTICEREPLY via=comment-panel")
+            Task { await open(n, reply: true) }
+            return
+        }
+        if replying?.id != n.id { replyDraft = "" }
+        replying = n; replyErr = nil
+        replyFocused = true
+    }
+
+    private func closeReply() {
+        replying = nil; replyDraft = ""; replyErr = nil; replyFocused = false
+    }
+
+    private func sendReply() async {
+        guard let n = replying, let aweme = n.awemeID, let cid = n.cid else { return }
+        let text = replyDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty, !replySending else { return }
+        guard bridge.signReady else {
+            replyErr = DYCommentPanel.waitSignText
+            DYLiveModel.log("DDSIGN reply-blocked waiting")
+            Task { await bridge.prepareSigning() }
+            return
+        }
+        replySending = true
+        defer { replySending = false }
+        do {
+
+            let thread = n.threadParent ?? cid
+            let sent = try await bridge.publishComment(aweme, text: text, replyID: thread,
+                                                       replyToReplyID: n.threadParent == nil ? nil : cid)
+            replied.insert(n.id)
+            closeReply()
+            showToast("已发出，正在核对评论区…")
+
+            let visible = await bridge.replyIsVisible(aweme, thread: thread, id: sent.id)
+            DYLiveModel.log("DDNOTICEREPLY visible=\(visible.map { $0 ? "yes" : "no" } ?? "unknown") thread=\(thread) id=\(sent.id)")
+            switch visible {
+            case true?: showToast("已回复，评论区可见")
+            case false?:
+                replied.remove(n.id)
+                replyErr = "抖音收下了，但这条回复在评论区里找不到（可能被折叠或仅自己可见）。可以点视频进评论区核对。"
+                replying = n
+            case nil: showToast("已发出，评论区暂时核对不了")
+            }
+        } catch is DYLoginExpired {
+
+            replyErr = "抖音拦下了这次回复（需要验证或暂时受限）；登录和草稿已保留，请选择恢复方式"
+            replyFocused = false
+            DYRelogin.start { showRelogin = true }
+        } catch let e as DYCommentUnconfirmed {
+            replyErr = e.message + "，草稿已保留，勿连续重发"
+        } catch {
+            replyErr = "发送失败：\(error.localizedDescription)"
+        }
+    }
+
+    private func showToast(_ s: String) {
+        toast = s
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2) { if toast == s { toast = nil } }
+    }
+
+
+    private var visibleItems: [DYNotice] {
+        if group.filtersLocally { return items.filter { DYNoticeKind.recommend.contains($0.type) } }
+        guard route == .interactive, group == .all else { return items }
+        return items.filter(DYNoticeKind.isInteractive)
+    }
+
+    @ViewBuilder
+    private var list: some View {
+        if let error, items.isEmpty {
+            VStack(spacing: 12) {
+                Text(error).font(.footnote).foregroundStyle(Color.primary.opacity(0.75)).multilineTextAlignment(.center)
+                Button("重试") { Task { await reload(reset: true) } }.buttonStyle(.bordered)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .padding()
+        } else if items.isEmpty && loading {
+            ProgressView().tint(.primary).frame(maxWidth: .infinity, maxHeight: .infinity)
+        } else if visibleItems.isEmpty && !hasMore {
+            Text("暂无消息").font(.footnote).foregroundStyle(Color.primary.opacity(0.5))
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+        } else {
+            ScrollView {
+                LazyVStack(spacing: 0) {
+                    ForEach(visibleItems) { n in
+                        VStack(alignment: .leading, spacing: 0) {
+                            Button { Task { await open(n) } } label: { row(n) }
+                                .buttonStyle(.plain)
+                                .contextMenu {
+                                    Button("删除这条通知", systemImage: "trash", role: .destructive) { Task { await deleteNotice(n) } }
+                                        .accessibilityIdentifier("douyin.notice.delete")
+                                }
+                                .accessibilityIdentifier(n.isComment ? "douyin.notice.comment" : (n.awemeID == nil ? "douyin.notice.author" : "douyin.notice.video"))
+                                .accessibilityValue(n.hasRead ? "已读" : "未读")
+                            if n.isComment { commentActions(n) }
+                            if n.isFollowRequest { followRequestActions(n) }
+                            if (n.diggCount ?? 0) > 1, let aid = n.awemeID, !aid.isEmpty {
+                                Button { diggList = aid } label: {
+                                    Label("查看全部 \(n.diggCount ?? 0) 个赞", systemImage: "person.2")
+                                        .font(.caption).padding(.leading, 54).padding(.bottom, 8)
+                                }
+                                .buttonStyle(.plain)
+                                .foregroundStyle(Color.primary.opacity(0.6))
+                                .accessibilityIdentifier("douyin.notice.digglist")
+                            }
+                        }
+                        Divider().background(Color.primary.opacity(0.08))
+                    }
+                    if hasMore {
+
+                        ProgressView().tint(.primary).padding()
+                            .id(items.count)
+                            .onAppear { Task { await reload(reset: false) } }
+                    }
+                }
+            }
+            .refreshable { await reload(reset: true) }
+        }
+    }
+
+
+    private func noticeRelation(_ n: DYNotice) -> (followsMe: Bool, label: DYRelationLabel?) {
+        let sec = n.author?.secUid ?? ""
+        let f = n.author?.follow ?? (sec.isEmpty ? nil : DYMessageCache.shared.follow[sec])
+        let fr = n.author?.follower ?? (sec.isEmpty ? nil : DYMessageCache.shared.follower[sec])
+        let label = DYRelationLabel.from(follow: f, follower: fr)
+        return ((fr ?? 0) > 0 || f == 2, label == .mutual ? label : nil)
+    }
+
+    private func row(_ n: DYNotice) -> some View {
+        let rel = noticeRelation(n)
+        return HStack(alignment: .top, spacing: 10) {
+            ZStack(alignment: .topTrailing) {
+                CachedAsyncImage(url: n.avatar.flatMap(URL.init(string:))) { img in
+                    img.resizable().scaledToFill()
+                } placeholder: {
+                    Color.primary.opacity(0.08)
+                }
+                .frame(width: 44, height: 44)
+                .clipShape(Circle())
+                .overlay(alignment: .bottomTrailing) { if rel.followsMe { DYFollowingHeart().offset(x: 3, y: 3) } }
+                if !n.hasRead {
+                    Circle().fill(Color.red).frame(width: 8, height: 8).offset(x: 2, y: -2)
+                }
+            }
+            VStack(alignment: .leading, spacing: 3) {
+                HStack(spacing: 6) {
+                    Text(n.name.isEmpty ? "抖音用户" : n.name)
+                        .font(.subheadline.weight(.semibold)).lineLimit(1)
+                    if let label = rel.label { DYRelationTag(label: label) }
+                }
+                if n.isComment || n.isMention {
+                    Text(n.action).font(.caption).foregroundStyle(Color.primary.opacity(0.5))
+                    commentText(n)
+                    if let q = n.quote, !q.isEmpty {
+                        HStack(spacing: 6) {
+                            Rectangle().fill(Color.primary.opacity(0.25)).frame(width: 2)
+                            emojiStore.rich(q).font(.caption).foregroundStyle(Color.primary.opacity(0.5)).lineLimit(2)
+                        }
+                        .fixedSize(horizontal: false, vertical: true)
+                    }
+                } else {
+                    emojiStore.rich(n.detail.isEmpty ? n.action : "\(n.action) · \(n.detail)")
+                        .font(.footnote).foregroundStyle(Color.primary.opacity(0.75)).lineLimit(2)
+                }
+
+                if let imgs = n.images, !imgs.isEmpty {
+                    HStack(spacing: 4) {
+                        ForEach(Array(imgs.prefix(3)), id: \.self) { s in
+                            CachedAsyncImage(url: URL(string: s)) { img in img.resizable().scaledToFill() } placeholder: { Color.primary.opacity(0.06) }
+                                .frame(width: 52, height: 52)
+                                .clipShape(RoundedRectangle(cornerRadius: 4))
+                        }
+                    }
+                    .padding(.top, 2)
+                    .accessibilityIdentifier("douyin.notice.commentImages")
+                }
+                Text(DYFormat.time(n.time)).font(.caption2).foregroundStyle(Color.primary.opacity(0.45))
+            }
+            Spacer(minLength: 8)
+            if let c = n.cover, let u = URL(string: c) {
+                CachedAsyncImage(url: u) { img in img.resizable().scaledToFill() } placeholder: { Color.primary.opacity(0.06) }
+                    .frame(width: 44, height: 58)
+                    .clipShape(RoundedRectangle(cornerRadius: 4))
+            }
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 12)
+        .contentShape(Rectangle())
+    }
+
+
+    private func commentText(_ n: DYNotice) -> some View {
+        let open = expanded.contains(n.id)
+        var detail = n.detail
+        #if DEBUG
+
+        if ProcessInfo.processInfo.environment["RETIK_LONGNOTICE"] == "1" { detail = String(repeating: detail + "。", count: 5) }
+        #endif
+        let text = emojiStore.rich(detail).font(.subheadline)
+        return text
+            .foregroundStyle(Color.primary.opacity(0.92))
+            .lineLimit(open ? nil : 3)
+            .fixedSize(horizontal: false, vertical: true)
+            .background {
+
+                ZStack {
+                    text.fixedSize(horizontal: false, vertical: true).hidden()
+                        .background(GeometryReader { full in
+                            text.lineLimit(3).fixedSize(horizontal: false, vertical: true).hidden()
+                                .background(GeometryReader { cut in
+                                    Color.clear.onAppear { markTruncated(n.id, full.size.height > cut.size.height + 1) }
+                                        .onChange(of: full.size.height) { _, h in markTruncated(n.id, h > cut.size.height + 1) }
+                                })
+                        })
+                }
+                .hidden()
+            }
+    }
+
+    private func markTruncated(_ id: String, _ isCut: Bool) {
+        if isCut { if !truncated.contains(id) { truncated.insert(id) } }
+        else if truncated.contains(id) { truncated.remove(id) }
+    }
+
+
+    private func deleteNotice(_ n: DYNotice) async {
+        do {
+            switch try await bridge.deleteNotice(n.id) {
+            case .ok:
+                items.removeAll { $0.id == n.id }
+                let g = group.requestGroup
+                if var page = DYMessageCache.shared.page(g) { page.items.removeAll { $0.id == n.id }; DYMessageCache.shared.store(page, group: g) }
+                showToast("已删除")
+            case .notLoggedIn: showToast("抖音未登录")
+            case .failed(let why): showToast("没删掉：" + why)
+            }
+        } catch { showToast("没删掉：" + error.localizedDescription) }
+    }
+
+
+    private func followRequestActions(_ n: DYNotice) -> some View {
+        HStack(spacing: 12) {
+            if approved.contains(n.id) {
+                Text("已通过").font(.caption).foregroundStyle(.secondary)
+            } else {
+                Button("通过") {
+                    Task {
+                        guard let uid = n.author?.uid, !uid.isEmpty else { showToast("拿不到对方 id"); return }
+                        do {
+                            switch try await bridge.approveFollowRequest(uid: uid) {
+                            case .ok: approved.insert(n.id); showToast("已通过关注请求")
+                            case .notLoggedIn: showToast("抖音未登录")
+                            case .failed(let why): showToast("没通过：" + why)
+                            }
+                        } catch { showToast("没通过：" + error.localizedDescription) }
+                    }
+                }
+                .buttonStyle(.borderedProminent).tint(.pink)
+                .accessibilityIdentifier("douyin.notice.approve")
+                Button("拒绝") {
+                    Task {
+                        do {
+                            switch try await bridge.deleteNotice(n.id, rejectFollowRequest: true) {
+                            case .ok: items.removeAll { $0.id == n.id }; showToast("已拒绝")
+                            case .notLoggedIn: showToast("抖音未登录")
+                            case .failed(let why): showToast("没拒绝：" + why)
+                            }
+                        } catch { showToast("没拒绝：" + error.localizedDescription) }
+                    }
+                }
+                .buttonStyle(.bordered)
+                .accessibilityIdentifier("douyin.notice.reject")
+            }
+            Spacer(minLength: 0)
+        }
+        .font(.caption)
+        .padding(.leading, 54).padding(.bottom, 8)
+    }
+
+
+    private func commentActions(_ n: DYNotice) -> some View {
+        HStack(spacing: 18) {
+            if truncated.contains(n.id) {
+                let open = expanded.contains(n.id)
+                Button {
+                    withAnimation(.snappy) { if open { expanded.remove(n.id) } else { expanded.insert(n.id) } }
+                } label: {
+                    Label(open ? "收起" : "展开", systemImage: open ? "chevron.up" : "chevron.down")
+                        .labelStyle(.titleAndIcon)
+                        .padding(.vertical, 10).padding(.trailing, 8)
+                        .contentShape(Rectangle())
+                }
+                .accessibilityIdentifier("douyin.notice.expand")
+            }
+            Button { startReply(n) } label: {
+                Label(replied.contains(n.id) ? "已回复" : "回复", systemImage: "arrowshape.turn.up.left")
+                    .padding(.vertical, 10).padding(.trailing, 8)
+                    .contentShape(Rectangle())
+            }
+            .accessibilityIdentifier("douyin.notice.reply")
+            Spacer(minLength: 0)
+        }
+        .buttonStyle(.plain)
+        .font(.caption.weight(.medium))
+        .foregroundStyle(Color.primary.opacity(0.7))
+        .padding(.leading, 70)
+        .padding(.trailing, 16)
+
+        .padding(.top, 0)
+        .padding(.bottom, 4)
+    }
+
+    private func reload(reset: Bool) async {
+        guard isActive else { return }
+        if !reset && (!hasMore || loading) { return }
+        loadGen += 1
+        let gen = loadGen
+        let requestedGroup = group.requestGroup
+        let cache = DYMessageCache.shared
+        loading = true
+        defer { if gen == loadGen { loading = false } }
+        if reset {
+            let cached = cache.page(requestedGroup)
+            items = cached?.items ?? []
+            maxTime = cached?.maxTime ?? 0
+            hasMore = cached?.hasMore ?? true
+            error = nil
+        }
+        do {
+            let page: DYCachedNoticePage
+            if reset {
+                page = try await cache.refresh(requestedGroup, bridge: bridge)
+            } else {
+
+                let seen = Set(items.map(\.id))
+                var cursor = maxTime
+                var added: [DYNotice] = []
+                var more = true
+                for _ in 0..<8 {
+                    let next = try await bridge.notices(group: requestedGroup, maxTime: cursor)
+                    added += next.items.filter { !seen.contains($0.id) && !added.map(\.id).contains($0.id) }
+                    more = next.hasMore && !next.items.isEmpty && next.maxTime != cursor
+                    cursor = next.maxTime
+                    if !added.isEmpty || !more { break }
+                }
+                page = DYCachedNoticePage(items: items + added, maxTime: cursor, hasMore: more)
+                cache.store(page, group: requestedGroup)
+                DYLiveModel.log("DDNOTICE more group=\(requestedGroup) added=\(added.count) more=\(more)")
+            }
+            guard gen == loadGen, !Task.isCancelled else { return }
+            items = page.items
+            maxTime = page.maxTime
+            hasMore = page.hasMore
+            error = nil
+            DYLiveModel.log("DDNOTICE group=\(requestedGroup) n=\(items.count) read=deferred-until-exit")
+        } catch {
+            guard gen == loadGen, !Task.isCancelled else { return }
+            if items.isEmpty { self.error = error.localizedDescription }
+            DYLiveModel.log("DDNOTICE error \(error.localizedDescription)")
+        }
+    }
+
+    private func open(_ n: DYNotice, reply: Bool = false) async {
+        guard isActive else { return }
+        let generation = activationGeneration
+        if n.type == 33, let a = n.author {
+            author = a
+            return
+        }
+        guard let id = n.awemeID, !id.isEmpty, id != "0" else {
+            if let a = n.author { author = a }
+            return
+        }
+        guard !opening else { return }
+        opening = true
+        defer { opening = false }
+        do {
+            let item = try await bridge.awemeDetail(id)
+            guard generation == activationGeneration else { return }
+
+            var focus = n.commentFocus
+            focus?.startReply = reply
+            player = DYMessagePlay(item: item, focus: focus)
+        } catch {
+            self.error = error.localizedDescription
+        }
+    }
+}
+
+
+
+
+
+
+
+
+@MainActor
+enum DYChatOpener {
+    enum Result { case opened, notReady, notFound }
+
+
+
+    static func settle(_ web: WKWebView) async -> (frames: Int, ms: Int) {
+        let js = #"""
+        const t0 = performance.now();
+        const sig = () => {
+          const list = document.querySelector('[class*="messageMessageListlist"]');
+          const input = document.querySelector('[class*="componentsRightPanelinputArea"]');
+          const r = input?.getBoundingClientRect();
+          return [list?.scrollHeight || 0, r ? Math.round(r.top) : -1, r ? Math.round(r.height) : -1].join('|');
+        };
+        let last = '', same = 0, n = 0;
+        while (n < 18 && same < 3) {
+          await new Promise(r => requestAnimationFrame(() => setTimeout(r, 30)));
+          const s = sig(); same = (s === last) ? same + 1 : 0; last = s; n++;
+        }
+
+        const ir = document.querySelector('[class*="messageMsgInputinputRow"]')?.getBoundingClientRect();
+        if (ir && ir.height > 0) document.documentElement.style.setProperty('--dd-composer-inset', (innerHeight - ir.top + 16) + 'px');
+        return n + ',' + Math.round(performance.now() - t0);
+        """#
+        guard let r = (try? await web.callAsyncJavaScript(js, arguments: [:], contentWorld: .page)) as? String else { return (0, 0) }
+        let parts = r.split(separator: ",").compactMap { Int($0) }
+        return (parts.first ?? 0, parts.count > 1 ? parts[1] : 0)
+    }
+
+
+    static func measureShifts(_ web: WKWebView) async -> Int {
+        let js = #"""
+        const sig = () => {
+          const list = document.querySelector('[class*="messageMessageListlist"]');
+          const input = document.querySelector('[class*="componentsRightPanelinputArea"]');
+          const r = input?.getBoundingClientRect();
+          return [list ? Math.round(list.getBoundingClientRect().top) : -1, r ? Math.round(r.top) : -1].join('|');
+        };
+        let last = sig(), shifts = 0;
+        for (let i = 0; i < 30; i++) {
+          await new Promise(r => setTimeout(r, 50));
+          const s = sig(); if (s !== last) { shifts++; last = s; }
+        }
+        return shifts;
+        """#
+        return ((try? await web.callAsyncJavaScript(js, arguments: [:], contentWorld: .page)) as? NSNumber)?.intValue ?? -1
+    }
+
+
+
+    private static var busy: Task<Void, Never>?
+    private static func exclusive<T>(_ work: @escaping @MainActor () async -> T) async -> T {
+        while let running = busy { await running.value; if busy == running { busy = nil } }
+        var result: T?
+        let t = Task { @MainActor in result = await work() }
+        busy = t
+        await withTaskCancellationHandler { await t.value } onCancel: { t.cancel() }
+        if busy == t { busy = nil }
+        return result!
+    }
+    private static weak var visibleChatWeb: WKWebView?
+
+    static func waitFor(_ web: WKWebView, _ selector: String, timeoutMS: Int = 12000) async -> Bool {
+        let probe = "document.querySelectorAll(" + jsString(selector) + ").length"
+        var waited = 0
+        while waited < timeoutMS, !Task.isCancelled {
+
+
+            if !web.isLoading, let n = (try? await web.evaluateJavaScript(probe)) as? NSNumber, n.intValue > 0 { return true }
+            do { try await Task.sleep(for: .milliseconds(50)) } catch { return false }
+            waited += 50
+        }
+        return false
+    }
+
+
+    static func waitForIM(_ web: WKWebView, timeoutMS: Int = 12000) async -> Bool {
+        let probe = "(document.querySelectorAll('[data-e2e=\"conversation-item\"]').length || (window.conversationStore?.conversationMap?.size || 0))"
+        var waited = 0
+        while waited < timeoutMS, !Task.isCancelled {
+            if !web.isLoading, let n = (try? await web.evaluateJavaScript(probe)) as? NSNumber, n.intValue > 0 { return true }
+            do { try await Task.sleep(for: .milliseconds(100)) } catch { return false }
+            waited += 100
+        }
+        return false
+    }
+
+    private static weak var scanWeb: WKWebView?
+    private static var scanTask: Task<[DYConversationRow]?, Never>?
+    private static var scanID: UUID?
+    private static var scanScope = ""
+    private static weak var cachedWeb: WKWebView?
+    private static var cachedScope = ""
+    private static var cachedRows: [DYConversationRow] = []
+    private static var cachedAt = Date.distantPast
+
+
+
+    static func cancelStrangerScan() async {
+        guard let task = scanTask else { return }
+        task.cancel()
+        if let web = scanWeb {
+            _ = try? await web.evaluateJavaScript("window.__ddStrangerScan = null; true")
+        }
+        _ = await task.value
+    }
+
+    static func strangerRows(_ web: WKWebView) async -> [DYConversationRow]? {
+        let account = DYMessageCache.shared.accountScope
+        if cachedWeb === web, cachedScope == account, Date().timeIntervalSince(cachedAt) < 60 {
+            #if DEBUG
+            DYLiveModel.log("DDSTRANGER_TIMING cache_hit rows=\(cachedRows.count)")
+            #endif
+            return cachedRows
+        }
+        if let running = scanTask {
+            if scanWeb === web, scanScope == account {
+                let rows = await running.value
+                guard !running.isCancelled, !Task.isCancelled, DYMessageCache.shared.accountScope == account else { return nil }
+                return rows
+            }
+            await cancelStrangerScan()
+        }
+        guard visibleChatWeb !== web, !Task.isCancelled else { return nil }
+        #if DEBUG
+        let started = Date()
+        DYLiveModel.log("DDSTRANGER_TIMING scan_start")
+        #endif
+        let id = UUID()
+        scanID = id
+        scanWeb = web
+        scanScope = account
+        let task = Task { @MainActor () -> [DYConversationRow]? in
+            await exclusive {
+                guard !Task.isCancelled, visibleChatWeb !== web else { return nil }
+                return await strangerRowsUnlocked(web, token: id.uuidString)
+            }
+        }
+        scanTask = task
+        let rows = await withTaskCancellationHandler {
+            await task.value
+        } onCancel: {
+            task.cancel()
+            Task { @MainActor in
+                guard scanID == id else { return }
+                await cancelStrangerScan()
+            }
+        }
+        #if DEBUG
+        DYLiveModel.log("DDSTRANGER_TIMING scan_end_ms=\(Int(Date().timeIntervalSince(started) * 1000)) rows=\(rows?.count ?? 0) cancelled=\(task.isCancelled)")
+        #endif
+        if scanID == id { scanID = nil; scanTask = nil; scanWeb = nil }
+        guard !task.isCancelled, !Task.isCancelled, DYMessageCache.shared.accountScope == account else { return nil }
+        if let rows {
+            cachedWeb = web; cachedScope = account; cachedRows = rows; cachedAt = Date()
+        }
+        return rows
+    }
+
+    private static func scanScript(_ script: String) -> String {
+        let sleep = "const sleep = ms => new Promise(r => setTimeout(r, ms));"
+        let cancellable = """
+        const sleep = async ms => {
+          const end = Date.now() + ms;
+          do {
+            if (window.__ddStrangerScan !== token) throw new Error('scan cancelled');
+            await new Promise(r => setTimeout(r, Math.min(25, Math.max(0, end - Date.now()))));
+          } while (Date.now() < end);
+          if (window.__ddStrangerScan !== token) throw new Error('scan cancelled');
+        };
+        """
+        return "if (window.__ddStrangerScan !== token) throw new Error('scan cancelled');\n" + script.replacingOccurrences(of: sleep, with: cancellable)
+    }
+
+    private static func strangerRowsUnlocked(_ web: WKWebView, token: String) async -> [DYConversationRow]? {
+        guard visibleChatWeb !== web, !Task.isCancelled else { return nil }
+        _ = try? await web.callAsyncJavaScript("window.__ddStrangerScan = token;", arguments: ["token": token], contentWorld: .page)
+        guard await waitFor(web, "[data-e2e=\"conversation-item\"], [class*=\"conversationStrangerBoxwrapper\"]"), !Task.isCancelled else { return nil }
+        let shown: Int
+        do {
+            guard let value = try await web.callAsyncJavaScript(scanScript(openStrangerPanelJS), arguments: ["token": token], contentWorld: .page) as? NSNumber else { return nil }
+            shown = value.intValue
+        } catch {
+            #if DEBUG
+            let failure = error as NSError
+            DYLiveModel.log("DDSTRANGER_TIMING scan_error code=\(failure.code)")
+            #endif
+            await collapseStranger(web)
+            return nil
+        }
+        if shown == 0, !Task.isCancelled {
+            await collapseStranger(web)
+            return []
+        }
+        let json: String?
+        if shown > 0, !Task.isCancelled {
+            json = try? await web.callAsyncJavaScript(scanScript(collectStrangerJS), arguments: ["token": token], contentWorld: .page) as? String
+        } else { json = nil }
+        await collapseStranger(web)
+        guard !Task.isCancelled, let json, let data = json.data(using: .utf8),
+              let rows = try? JSONDecoder().decode([DYConversationRow].self, from: data) else { return nil }
+        return rows
+    }
+
+
+
+
+    static let chatChromeCSS = #"""
+    html, body { width:100%!important; min-width:0!important; height:100%!important; margin:0!important; overflow:hidden!important; background:transparent!important; }
+    .dd-chat-ancestor { background:transparent!important; }
+    .dd-chat-page-sibling { visibility:hidden!important; pointer-events:none!important; }
+    #douyin-temp-sidebar { display:none!important; }
+    :is(.chatDark,.chatLight) { position:fixed!important; inset:0!important; width:100%!important; height:100%!important; max-height:none!important; border:0!important; border-radius:0!important; background:transparent!important; }
+    [class*="componentsEntrywrapper"] > .semi-resizable-resizable { display:none!important; }
+    [class*="componentsEntrywrapper"] { box-sizing:border-box!important; min-width:0!important; width:100%!important; height:100%!important; max-height:none!important; margin:0!important; border:0!important; border-radius:0!important; background:transparent!important; }
+    [class*="componentsRightPanelwrapper"] { box-sizing:border-box!important; width:100%!important; max-width:none!important; flex:1!important; min-width:0!important; min-height:0!important; height:100%!important; background:transparent!important; }
+    [class*="RightPanelHeaderconvHeader"] { display:none!important; }
+    [class*="componentsRightPanelnotHeaderArea"] { position:relative!important; flex:1!important; min-height:0!important; background:transparent!important; }
+    [class*="messageMessageListwrapper"] { flex:1!important; min-height:0!important; height:100%!important; background:transparent!important; }
+    [class*="messageMessageListlist"] { box-sizing:border-box!important; padding-top:var(--dd-header-inset,72px)!important; padding-bottom:var(--dd-composer-inset,100px)!important; scroll-padding-top:var(--dd-header-inset,72px); scroll-padding-bottom:var(--dd-composer-inset,100px); background:transparent!important; }
+    [class*="componentsRightPanelinputArea"] { position:absolute!important; inset:auto 0 0!important; z-index:2; box-sizing:border-box!important; padding:8px 16px var(--dd-native-composer-bottom,24px)!important; background:transparent!important; border:0!important; }
+    [class*="messageMsgInputcontainer"], [class*="messageMsgInputinputColumn"] { background:transparent!important; border:0!important; padding:0!important; }
+    [class*="messageMsgInputinputRow"] { position:relative!important; box-sizing:border-box!important; width:100%!important; min-height:44px!important; padding:4px 12px!important; border:0!important; border-radius:999px!important; align-items:center!important; }
+    html[data-dd-native-composer] [class*="messageMsgInputinputRow"] { height:var(--dd-native-composer-height,44px)!important; opacity:0!important; pointer-events:none!important; }
+    [class*="messageEditorimChatEditorContainer"] { min-width:0!important; flex:1!important; background:transparent!important; }
+    [class*="messageEditorinputArea"] { min-height:28px!important; max-height:160px!important; overflow-y:auto!important; background:transparent!important; border:0!important; }
+    [class*="messageMsgInputinputAction"] { flex-shrink:0!important; background:transparent!important; }
+    html[data-dd-row-action] [class*="ConversationItemMenuwrapper"] { visibility:hidden!important; pointer-events:none!important; }
+    [class*="conversationConversationInfowrapper"] { position:absolute!important; right:0!important; width:300px!important; visibility:hidden!important; pointer-events:none!important; }
+    """#
+
+    static func change(_ row: DYConversationRow, action: DYChatWebBridge.Action, web: WKWebView) async throws {
+        await cancelStrangerScan()
+        let success = await exclusive {
+            do { try await DYChatWebBridge.change(row, action: action, web: web); return true }
+            catch { return false }
+        }
+        if !success { throw DYChatWebBridge.BridgeError.unavailable }
+    }
+
+    static func open(_ row: DYConversationRow, web: WKWebView) async -> Result {
+        let t0 = Date()
+        await cancelStrangerScan()
+        let tScan = Date()
+        return await exclusive {
+            let tLock = Date()
+            let r = await openUnlocked(row, web: web)
+            let inPage = (try? await web.evaluateJavaScript("(window.__ddOpenScroll||0)+','+(window.__ddOpenJS||-1)")) as? String ?? "-"
+            DYLiveModel.log("DDCHAT_STEP scan=\(Int(tScan.timeIntervalSince(t0)*1000)) lock=\(Int(tLock.timeIntervalSince(tScan)*1000)) unlocked=\(Int(Date().timeIntervalSince(tLock)*1000)) \(DYChatOpener.lastSteps) scrollPages,clickToOk=\(inPage)")
+            if case .opened = r { visibleChatWeb = web }
+            return r
+        }
+    }
+
+    static func openForwarded(_ contact: DYForwardContact, web: WKWebView) async -> DYConversationRow? {
+        await cancelStrangerScan()
+        return await exclusive {
+            visibleChatWeb = web
+            guard await waitFor(web, "[class*=\"componentsEntrywrapper\"], [data-e2e=\"conversation-item\"]"),
+                  let json = try? await web.callAsyncJavaScript(DYForwardWebModel.officialRuntimeJS + DYForwardConversation.resolveJS,
+                    arguments: ["recipient": contact.id, "kind": contact.kind, "secUid": contact.secUid ?? "",
+                        "name": contact.name, "avatar": contact.avatar ?? ""], contentWorld: .page) as? String,
+                  let data = json.data(using: .utf8), let row = try? JSONDecoder().decode(DYConversationRow.self, from: data),
+                  case .opened = await openUnlocked(row, web: web) else {
+                visibleChatWeb = nil
+                return nil
+            }
+            return row
+        }
+    }
+
+    static var lastSteps = ""
+    private static func openUnlocked(_ row: DYConversationRow, web: WKWebView) async -> Result {
+        let s0 = Date()
+        let scope = row.stranger ? "[class*=\"StrangerConversationList\"] " : ""
+        if row.stranger {
+            guard await waitFor(web, "[data-e2e=\"conversation-item\"], [class*=\"conversationStrangerBoxwrapper\"]") else { return .notReady }
+            let shown = ((try? await web.callAsyncJavaScript(openStrangerPanelJS, arguments: [:], contentWorld: .page)) as? NSNumber)?.intValue ?? 0
+            guard shown > 0 else { return .notFound }
+        } else {
+            await collapseStranger(web)
+        }
+        let s1 = Date()
+        let ready = DYNativeChat.enabled && !row.stranger
+            ? await waitForIM(web)
+            : await waitFor(web, scope + "[data-e2e=\"conversation-item\"]")
+        guard ready else { return .notReady }
+        let s2 = Date()
+        defer {
+            lastSteps = "collapse=\(Int(s1.timeIntervalSince(s0)*1000)) wait=\(Int(s2.timeIntervalSince(s1)*1000)) js=\(Int(Date().timeIntervalSince(s2)*1000)) loading=\(web.isLoading)"
+        }
+        let script = #"""
+          const inStranger = e => !!e.closest('[class*="StrangerConversationList"]');
+          const titleOf = e => (e.querySelector('[class="conversationConversationItemtitle"]')?.textContent || '').trim();
+          const find = () => {
+            const rows = [...document.querySelectorAll('[data-e2e="conversation-item"]')].filter(e => (stranger === '1') === inStranger(e));
+            if (id.startsWith('conversation:')) {
+              const exact = rows.find(e => {
+                let f=e[Object.keys(e).find(k=>k.startsWith('__reactFiber'))];
+                for(let i=0;f && i<8;i++,f=f.return) if(f.memoizedProps?.conversation) return 'conversation:'+f.memoizedProps.conversation.id === id;
+                return false;
+              });
+              return exact || null;
+            }
+            const exact = rows.filter(e => titleOf(e) === name && (!avatar || e.querySelector('img')?.src === avatar));
+            if(exact.length === 1) return exact[0];
+            const named=rows.filter(e=>titleOf(e) === name);
+            return named.length === 1 ? named[0] : null;
+          };
+          let row = find();
+          window.__ddOpenScroll = 0;
+
+          if (!row) {
+            const wrap = document.querySelector(stranger === '1' ? '[class*="StrangerConversationListlistWrapper"]' : '[class*="ConversationListwrapper"]');
+            const sc = wrap && [wrap, ...wrap.querySelectorAll('div')].find(e => e.scrollHeight > e.clientHeight + 5);
+            if (sc) {
+              sc.scrollTop = 0; sc.dispatchEvent(new Event('scroll', { bubbles: true }));
+              for (let i = 0; i < 40 && !row; i++) {
+                await new Promise(r => setTimeout(r, 200));
+                window.__ddOpenScroll++;
+                row = find();
+                if (row || sc.scrollTop + sc.clientHeight >= sc.scrollHeight - 2) break;
+                sc.scrollTop += Math.max(200, sc.clientHeight * 0.8);
+                sc.dispatchEvent(new Event('scroll', { bubbles: true }));
+              }
+            }
+          }
+          window.__ddOpenT = performance.now();
+          if (!row) {
+
+            const store = window.conversationStore;
+            const cid = id.startsWith('conversation:') ? id.slice('conversation:'.length) : '';
+            const conv = cid && store && (store.conversationMap?.get?.(cid) || store.strangerConversationMap?.get?.(cid));
+            if (!conv || typeof store.setCurConversation !== 'function') return 'miss';
+            store.setCurConversation(conv, 'click_conversation');
+            for (let i = 0; i < 40 && !document.querySelector('[class*="messageMsgInputinputRow"] [contenteditable]'); i++) await new Promise(r => setTimeout(r, 100));
+            if (!document.querySelector('[class*="messageMsgInputinputRow"] [contenteditable]')) return 'miss';
+          } else {
+            row.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, button: 0 }));
+          }
+          let style = document.getElementById('dd-chat-only');
+          if (!style) { style = document.createElement('style'); style.id = 'dd-chat-only'; document.head.append(style); }
+          style.textContent = appearanceCSS;
+          window.__ddNativeChatID = id;
+
+
+
+          for (let e=document.querySelector('[class*="componentsEntrywrapper"]');e?.parentElement;e=e.parentElement) {
+            e.parentElement.classList.add('dd-chat-ancestor');
+            for (const sibling of e.parentElement.children) {
+              if (sibling !== e && !['HEAD','STYLE','SCRIPT','LINK','META'].includes(sibling.tagName)) sibling.classList.add('dd-chat-page-sibling');
+            }
+          }
+          window.__wuweiMinWidth = 320;
+          window.__wuweiFixViewport?.();
+          window.dispatchEvent(new Event('resize'));
+          window.__ddOpenJS = Math.round(performance.now() - (window.__ddOpenT || performance.now()));
+          return 'ok';
+        """#
+        let r = try? await web.callAsyncJavaScript(script, arguments: ["id": row.id, "name": row.name, "avatar": row.avatar ?? "", "stranger": row.stranger ? "1" : "0", "appearanceCSS": chatChromeCSS], contentWorld: .page)
+        if (r as? String) == "ok" { return .opened }
+        DYLiveModel.log("DDCHAT opener miss stranger=\(row.stranger)")
+        return .notFound
+    }
+
+    static func restoreList(_ web: WKWebView, collapseStrangerPanel: Bool = false) async {
+        await cancelStrangerScan()
+        await exclusive {
+        visibleChatWeb = nil
+        _ = try? await web.evaluateJavaScript("document.getElementById('dd-chat-only')?.remove(); document.querySelectorAll('.dd-chat-ancestor').forEach(e=>e.classList.remove('dd-chat-ancestor')); document.querySelectorAll('.dd-chat-page-sibling').forEach(e=>e.classList.remove('dd-chat-page-sibling')); window.__ddNativeChatID=null; delete document.documentElement.dataset.ddNativeComposer; document.querySelectorAll('[class*=messageMsgInputinputRow]').forEach(e=>e.removeAttribute('aria-hidden')); document.querySelectorAll('[class*=messageMsgInputinputRow] [contenteditable]').forEach(e=>e.removeAttribute('inputmode')); true")
+        if collapseStrangerPanel { await collapseStranger(web) }
+        }
+    }
+
+    private static func jsString(_ s: String) -> String {
+        let d = (try? JSONSerialization.data(withJSONObject: [s])) ?? Data("[\"\"]".utf8)
+        return String(String(data: d, encoding: .utf8)!.dropFirst().dropLast())
+    }
+
+
+    static let collapseStrangerJS = #"""
+    (() => {
+      const h = document.querySelector('[class*="StrangerConversationListhead"]');
+      if (!h) return 'closed';
+      const k = Object.keys(h).find(k => k.startsWith('__reactProps'));
+      if (k && h[k].onClick) { h[k].onClick({ stopPropagation(){}, preventDefault(){}, currentTarget: h, target: h }); return 'react'; }
+      h.click(); return 'click';
+    })()
+    """#
+
+
+    static let mainListReadyJS = #"""
+    (() => [...document.querySelectorAll('[data-e2e="conversation-item"]')]
+      .some(e => !e.closest('[class*="StrangerConversationList"]')))()
+    """#
+
+    static func collapseStranger(_ web: WKWebView) async {
+
+
+
+        if (try? await web.evaluateJavaScript(mainListReadyJS)) as? Bool == true { return }
+        guard let result = try? await web.evaluateJavaScript(collapseStrangerJS) as? String,
+              result != "closed" else { return }
+        for _ in 0..<6 {
+            if (try? await web.evaluateJavaScript(mainListReadyJS)) as? Bool == true { return }
+            do { try await Task.sleep(for: .milliseconds(25)) } catch { return }
+        }
+    }
+
+
+
+    static let openStrangerPanelJS = #"""
+    const sleep = ms => new Promise(r => setTimeout(r, ms));
+    const rowSel = '[class*="StrangerConversationList"] [data-e2e="conversation-item"]';
+    if (!document.querySelector(rowSel)) {
+      const findBox = () => document.querySelector('[class*="conversationStrangerBoxwrapper"]');
+      let box = findBox();
+      if (!box) {
+        const wrap = document.querySelector('[class*="ConversationListwrapper"]');
+        const sc = wrap && [wrap, ...wrap.querySelectorAll('div')].find(e => e.scrollHeight > e.clientHeight + 5);
+        if (sc) {
+          sc.scrollTop = 0; sc.dispatchEvent(new Event('scroll', { bubbles: true })); await sleep(250);
+          for (let i = 0; i < 40 && !(box = findBox()); i++) {
+            if (sc.scrollTop + sc.clientHeight >= sc.scrollHeight - 2) break;
+            sc.scrollTop += Math.max(200, sc.clientHeight * 0.8);
+            sc.dispatchEvent(new Event('scroll', { bubbles: true })); await sleep(250);
+          }
+        }
+      }
+      if (!box) return false;
+      const k = Object.keys(box).find(k => k.startsWith('__reactProps'));
+      if (k && box[k].onClick) box[k].onClick({ stopPropagation(){}, preventDefault(){}, currentTarget: box, target: box }); else box.click();
+    }
+
+    for (let waited = 0; waited < 12000; waited += 50) {
+      const n = document.querySelectorAll(rowSel).length;
+      if (n > 0) return n;
+      await sleep(50);
+    }
+    return 0;
+    """#
+
+
+    private static let collectStrangerJS = #"""
+    const sel = '[class*="StrangerConversationList"] [data-e2e="conversation-item"]';
+    const sleep = ms => new Promise(r => setTimeout(r, ms));
+
+
+    if (document.querySelectorAll(sel).length <= 1) {
+      for (let waited = 0; waited < 4000; waited += 100) {
+        await sleep(100);
+        if (document.querySelectorAll(sel).length > 1) break;
+      }
+    }
+    const wrap = document.querySelector('[class*="StrangerConversationListlistWrapper"]');
+    const sc = wrap && [wrap, ...wrap.querySelectorAll('div')].find(e => e.scrollHeight > e.clientHeight + 5);
+    const seen = new Map();
+    let order = 0;
+    const grab = () => document.querySelectorAll(sel).forEach(e => {
+      const txt = s => e.querySelector(s)?.textContent?.trim() || '';
+      const name = txt('[class="conversationConversationItemtitle"]');
+      if (!name) return;
+      const avatar = e.querySelector('img')?.src || null;
+      const id = 's|' + name + '|' + (avatar || '');
+      if (seen.has(id)) return;
+
+      const fk = Object.keys(e).find(k => k.startsWith('__reactFiber'));
+      let f = fk ? e[fk] : null, conv = null;
+      for (let i = 0; f && i < 6; i++, f = f.return) if (f.memoizedProps?.conversation) { conv = f.memoizedProps.conversation; break; }
+      const sec = conv?.toParticipantSecUserId || null;
+      const b = e.querySelector('[class*="UnReadCount"].semi-badge, [class*="digitsNumber"]');
+      const badge = b && b.textContent.trim() ? b.textContent.trim() : (e.querySelector('[class*="UnReadCount"]') ? '•' : '');
+      const y = e.getBoundingClientRect().top + (sc ? sc.scrollTop : 0);
+      seen.set(id, { id, name, avatar, preview: txt('[class*="HinttextBox"]'), time: txt('[class*="timeStr"]'), observedAt: Date.now()/1000, badge, index: '0', stranger: true, kind: sec ? 1 : null, sec, _y: y, _o: order++ });
+    });
+    grab();
+    if (sc) {
+      sc.scrollTop = 0; sc.dispatchEvent(new Event('scroll', { bubbles: true })); await sleep(250); grab();
+      for (let i = 0; i < 80; i++) {
+        if (sc.scrollTop + sc.clientHeight >= sc.scrollHeight - 2) {
+
+          const h = sc.scrollHeight; let grew = false;
+          for (let w = 0; w < 4; w++) { await sleep(400); if (sc.scrollHeight > h) { grew = true; break; } }
+          if (!grew) break;
+        }
+        sc.scrollTop += Math.max(200, sc.clientHeight * 0.8);
+        sc.dispatchEvent(new Event('scroll', { bubbles: true }));
+        await sleep(250); grab();
+      }
+      sc.scrollTop = 0; sc.dispatchEvent(new Event('scroll', { bubbles: true }));
+    }
+    const rows = [...seen.values()].sort((a, b) => a._y - b._y || a._o - b._o)
+      .map((r, i) => { delete r._y; delete r._o; r.index = String(i); return r; });
+    return JSON.stringify(rows);
+    """#
+}
+
+
+
+struct DYStrangerListScreen: View {
+    var isActive = true
+    var embedded = false
+
+    var topInset: CGFloat = 0
+    var onOpen: ((DYConversationRow) -> Void)? = nil
+    var onOpeningChanged: (Bool) -> Void = { _ in }
+    @ObservedObject private var cache = DYMessageCache.shared
+    @Environment(\.dismiss) private var dismiss
+    @State private var status = "正在读取陌生人消息…"
+    @State private var opening: String?
+
+
+    private var allRows: [DYConversationRow] {
+        let ids = Set(cache.unfollowedRows.map(\.id))
+        return (cache.unfollowedRows + cache.strangerRows.filter { !ids.contains($0.id) }).sorted(by: DYConversationRow.byTimeDesc)
+    }
+
+    @ViewBuilder var body: some View {
+        if embedded {
+            content.safeAreaInset(edge: .top, spacing: 0) {
+                VStack(spacing: 0) {
+                    Text(DYMsgRoute.stranger.title).font(.headline).padding(.vertical, 14)
+                    Divider()
+                }
+                .frame(maxWidth: .infinity)
+                .padding(.top, topInset)
+                .background(Color.ddBackground)
+            }
+        } else {
+            content.navigationTitle(DYMsgRoute.stranger.title).navigationBarTitleDisplayMode(.inline)
+        }
+    }
+
+    private var content: some View {
+        ScrollView {
+            LazyVStack(spacing: 0) {
+                if allRows.isEmpty {
+                    Text(status).font(.footnote).foregroundStyle(Color.primary.opacity(0.6)).padding(28)
+                }
+                ForEach(allRows) { row in
+                    Button { Task { await open(row) } } label: { line(row) }
+                        .buttonStyle(.plain)
+
+                        .accessibilityIdentifier("douyin.stranger.row")
+                }
+            }
+        }
+        .background(Color.ddBackground.ignoresSafeArea())
+        .foregroundStyle(Color.primary)
+        .overlay { if opening != nil { ProgressView().tint(.primary) } }
+        .task(id: isActive) { if isActive { await refresh() } else { await DYChatOpener.cancelStrangerScan() } }
+    }
+
+    private func refresh() async {
+        guard let web = cache.chatModel.web else { status = "私信页面还没加载好"; return }
+        guard let rows = await DYChatOpener.strangerRows(web) else {
+            DYLiveModel.log("DDSTRANGER rows=nil (box not ready)")
+            status = "私信页面还没加载好，请稍后重试"; return
+        }
+        cache.strangerRows = rows
+        cache.strangerUnread = rows.reduce(0) { $0 + (Int($1.badge) ?? ($1.badge.isEmpty ? 0 : 1)) }
+        Task { await cache.resolveFollow(rows.compactMap(\.sec)) }
+        if rows.isEmpty { status = "暂无陌生人消息" }
+        DYLiveModel.log("DDSTRANGER rows=\(rows.count) unread=\(cache.strangerUnread ?? 0)")
+    }
+
+    private func line(_ row: DYConversationRow) -> some View {
+        DYConversationCell(row: row, relation: cache.relationLabel(row), followsMe: cache.followsMe(row))
+    }
+
+
+    private func open(_ row: DYConversationRow) async {
+        guard isActive, opening == nil else { return }
+        guard let web = cache.chatModel.web else { return }
+        opening = row.id
+        onOpeningChanged(true)
+        defer { opening = nil; onOpeningChanged(false) }
+        switch await DYChatOpener.open(row, web: web) {
+        case .opened:
+            cache.selectedChat = row
+            if let onOpen { onOpen(row) } else { dismiss() }
+        case .notReady: status = "私信页面还没加载好，请稍后重试"
+        case .notFound:
+            status = "这条会话位置变了，已刷新列表，请再点一次"
+            await refresh()
+        }
+    }
+}
+
+
+struct DYEdgeSwipeBack: ViewModifier {
+    let action: () -> Void
+    func body(content: Content) -> some View {
+        content.simultaneousGesture(
+            DragGesture(minimumDistance: 16)
+                .onEnded { v in
+                    if v.startLocation.x < 30, v.translation.width > 70,
+                       abs(v.translation.height) < abs(v.translation.width) {
+                        action()
+                    }
+                }
+        )
+    }
+}
+
+
+
+
+struct DYForwardScreen: View {
+    @AppStorage(DDChromeMode.key) private var mode = DDChromeMode.classic.rawValue
+    private var usesClassicLayout: Bool {
+        if #available(iOS 27.1, *) { return mode == DDChromeMode.duoClassic.rawValue }
+        return false
+    }
+    let item: DYAweme
+    var fromOfflineLibrary = false
+    var onlineActionsAllowed = true
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.appTheme) private var theme
+    @Environment(\.colorScheme) private var scheme
+    @StateObject private var model = DYForwardWebModel.cachedNative
+    @State private var accountPrepared = false
+    @State private var selected: DYForwardContact?
+    @State private var shareNote = ""
+    @State private var panelVisible = false
+    @Environment(\.dyForwardCompletion) private var shareCompleted
+    @State private var showContacts = false
+    @State private var groupsOnly = false
+    @State private var query = ""
+    @State private var showLogin = false
+    @State private var showOtherApps = false
+    @State private var copiedLink = false
+    @State private var shortLinking = false
+    @State private var saving = false
+    @State private var saveMessage: String?
+
+    private var actions: [DYForwardPanelAction] {
+        var result: [DYForwardPanelAction] = []
+        if !onlineActionsAllowed {
+            result.append(.init(id: "copy", title: "复制链接", symbol: "link"))
+            if usesClassicLayout {
+                result.append(.init(id: "download", title: saving ? "保存中…" : "下载", symbol: "arrow.down.to.line"))
+            }
+            result.append(.init(id: "other", title: "其他分享", symbol: "square.and.arrow.up"))
+            return result
+        }
+        if !model.contacts.isEmpty { result.append(.init(id: "private", title: "私信好友", symbol: "paperplane.fill")) }
+        if model.contacts.contains(where: { $0.kind == 2 }) { result.append(.init(id: "groups", title: "分享至群", symbol: "person.2.fill")) }
+        result.append(.init(id: "copy", title: "复制链接", symbol: "link"))
+        if DouyinBridge.primary != nil { result.append(.init(id: "shortlink", title: shortLinking ? "生成中…" : "复制短链", symbol: "link.badge.plus")) }
+        if usesClassicLayout { result.append(.init(id: "download", title: saving ? "保存中…" : "下载", symbol: "arrow.down.to.line")) }
+        result.append(.init(id: "other", title: "其他分享", symbol: "square.and.arrow.up"))
+        if model.loginRequired { result.append(.init(id: "login", title: "登录抖音", symbol: "person.crop.circle")) }
+        else if !model.loading && model.contacts.isEmpty { result.append(.init(id: "retry", title: "重新加载", symbol: "arrow.clockwise")) }
+        return result
+    }
+    private var visibleContacts: [DYForwardContact] {
+        model.contacts.filter { (!groupsOnly || $0.kind == 2) && (query.isEmpty || $0.name.localizedCaseInsensitiveContains(query)) }
+    }
+    private var classicPanel: some View {
+        DYNativeForwardPanel(contacts: accountPrepared && onlineActionsAllowed ? model.contacts : [],
+                             loading: onlineActionsAllowed && (!accountPrepared || model.loading || model.sending),
+                             status: onlineActionsAllowed
+                                 ? (accountPrepared ? (model.sendIssue ?? (selected != nil && !model.sending ? "" : saveMessage ?? (copiedLink ? "链接已复制" : model.message))) : "正在加载朋友…")
+                                 : (saveMessage ?? (copiedLink ? "链接已复制" : "联网后可私信分享")),
+                             actions: actions,
+                             onContact: selectRecipient,
+                             onAction: perform, onClose: { dismiss() },
+                             selectedID: selected?.id, composer: shareComposer,
+                             onMore: model.contacts.isEmpty ? nil : { groupsOnly = false; query = ""; showContacts = true })
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+            .background {
+
+
+                if onlineActionsAllowed && accountPrepared && !model.layoutFixture {
+                    DYForwardWebContainer(model: model, url: item.webURL)
+                        .id(model.accountScope)
+                        .frame(width: 760, height: 640)
+                        .frame(width: 1, height: 1).clipped().opacity(0.001)
+                        .allowsHitTesting(false).accessibilityHidden(true)
+                }
+            }
+    }
+    private var upstreamPanel: some View {
+        GeometryReader { geo in
+            ZStack {
+                theme.media.strongScrim.color(for: scheme).opacity(0.24).ignoresSafeArea()
+                    .onTapGesture { dismiss() }
+                DYNativeForwardPanel(contacts: accountPrepared ? model.contacts : [], loading: !accountPrepared || model.loading || model.sending,
+                                     status: accountPrepared ? (model.sendIssue ?? (selected != nil && !model.sending ? "" : model.message)) : "正在恢复朋友缓存…", actions: accountPrepared ? actions : [],
+                                     onContact: selectRecipient,
+                                     onAction: perform, onClose: { dismiss() },
+                                     selectedID: selected?.id, composer: shareComposer,
+                                     onMore: model.contacts.isEmpty ? nil : { groupsOnly = false; query = ""; showContacts = true })
+                    .frame(width: max(0, min(560, geo.size.width - 32)))
+
+                if onlineActionsAllowed && accountPrepared && !model.layoutFixture {
+                    DYForwardWebContainer(model: model, url: item.webURL)
+                        .id(model.accountScope)
+                        .frame(width: 760, height: 640)
+                        .frame(width: 1, height: 1).clipped().opacity(0.001)
+                        .allowsHitTesting(false).accessibilityHidden(true)
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+    }
+    var body: some View {
+        Group {
+            if usesClassicLayout { classicPanel } else { upstreamPanel }
+        }
+        .task(id: copiedLink) {
+            guard copiedLink else { return }
+            do { try await Task.sleep(for: .seconds(3)) } catch { return }
+            copiedLink = false
+        }
+        .sheet(isPresented: $showContacts) {
+            NavigationStack {
+                VStack(spacing: 0) {
+
+
+                HStack(spacing: 8) {
+                    Image(systemName: "magnifyingglass").foregroundStyle(.themeTextSecondary)
+
+                    DYForwardSearchField(text: $query, autoFocus: true)
+                        .frame(maxWidth: .infinity)
+                        .accessibilityIdentifier("douyin.forward.search.field")
+                    if !query.isEmpty {
+                        Button { query = "" } label: { Image(systemName: "xmark.circle.fill").foregroundStyle(.themeTextSecondary) }
+                            .buttonStyle(.plain)
+                    }
+                }
+                .padding(.horizontal, 12).frame(height: 40)
+                .background(Color(uiColor: .tertiarySystemFill), in: RoundedRectangle(cornerRadius: 10))
+                .contentShape(Rectangle())
+                .onAppear { DYLiveModel.log("DDFWDSEARCH sheet-appear contacts=\(model.contacts.count)") }
+                .padding(.horizontal, 16).padding(.vertical, 8)
+                List {
+
+                    if !groupsOnly, query.isEmpty, model.contacts.contains(where: { $0.kind == 2 }) {
+                        Button { groupsOnly = true } label: {
+                            HStack(spacing: 12) {
+                                Image(systemName: "person.2.fill").font(.body)
+                                    .frame(width: 44, height: 44)
+                                    .background(Color(uiColor: .tertiarySystemFill), in: Circle())
+                                Text("我的群聊").foregroundStyle(.themeTextPrimary)
+                                Spacer()
+                                Text("\(model.contacts.filter { $0.kind == 2 }.count)").foregroundStyle(.themeTextSecondary)
+                                Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(.themeTextSecondary)
+                            }
+                        }
+                        .accessibilityIdentifier("douyin.forward.groups")
+                    }
+                    ForEach(visibleContacts) { contact in
+                        HStack(spacing: 12) {
+                            CachedAsyncImage(url: contact.avatar.flatMap(URL.init(string:))) { $0.resizable().scaledToFill() }
+                                placeholder: { Image(systemName: contact.kind == 2 ? "person.2.circle" : "person.circle") }
+                                .frame(width: 44, height: 44).clipShape(Circle())
+                            Text(contact.name).foregroundStyle(.themeTextPrimary).lineLimit(1)
+                            Spacer(minLength: 8)
+
+                            Button("发送") {
+                                showContacts = false
+                                selectRecipient(contact)
+                            }
+                            .buttonStyle(.borderedProminent)
+                            .tint(theme.status.danger.color(for: scheme))
+                            .accessibilityIdentifier("douyin.forward.search.send.\(contact.id)")
+                        }
+                    }
+                    if visibleContacts.isEmpty, !query.isEmpty {
+                        Text("已加载的朋友里没有「\(query)」").font(.footnote).foregroundStyle(.themeTextSecondary)
+                    }
+                }
+                .listStyle(.plain)
+                }
+                .navigationTitle(groupsOnly ? "选择群聊" : "选择朋友")
+                .toolbar { ToolbarItem(placement: .cancellationAction) { Button("关闭") { showContacts = false } } }
+            }
+        }
+        .sheet(isPresented: $showLogin, onDismiss: { Task { await restorePeople() } }) { DYForwardOfficialScreen(item: item) }
+        .sheet(isPresented: $showOtherApps) { DYForwardSystemShare(url: item.webURL) }
+        .task(id: onlineActionsAllowed) { if onlineActionsAllowed { await restorePeople() } }
+        .onAppear {
+            panelVisible = true
+            if !usesClassicLayout && !fromOfflineLibrary { DDPlayback.shared.pauseAll(reason: .cover) }
+        }
+        .onDisappear {
+            panelVisible = false
+            if onlineActionsAllowed { model.cancelPreparation() }
+            if !usesClassicLayout && !fromOfflineLibrary { DDPlayback.shared.releaseCover() }
+        }
+    }
+    private var shareComposer: AnyView? {
+        guard let selected else { return nil }
+        return AnyView(DYForwardCompose(contact: selected, item: item, note: $shareNote, sending: model.sending,
+            requiresVerification: model.requiresVerification(selected, itemURL: item.webURL)) {
+            Task {
+                if let receipt = await model.send(to: selected, itemURL: item.webURL, note: shareNote) {
+                    shareCompleted?(receipt)
+                    shareNote = ""
+                    if panelVisible { dismiss() }
+                }
+            }
+        })
+    }
+    private func selectRecipient(_ contact: DYForwardContact) {
+        guard !model.sending else { return }
+        selected = selected?.id == contact.id ? nil : contact
+        model.sendIssue = nil
+    }
+    private func restorePeople() async {
+        if model.layoutFixture { accountPrepared = true; return }
+        accountPrepared = false
+        await DYMessageCache.shared.prepare()
+        model.restorePeople(scope: DYMessageCache.shared.accountScope)
+        accountPrepared = true
+    }
+    private func perform(_ action: String) {
+        guard !onlineActionsAllowed || !model.sending else { return }
+        switch action {
+        case "private", "groups": groupsOnly = action == "groups"; query = ""; showContacts = true
+        case "copy": DYCopyVideoLink.copy(item); saveMessage = nil; copiedLink = true; if !usesClassicLayout { model.message = "链接已复制" }
+        case "shortlink":
+
+            guard !shortLinking, let bridge = DouyinBridge.primary else { return }
+            shortLinking = true
+            Task {
+                defer { shortLinking = false }
+                if let s = try? await bridge.shortLink(for: item.webURL) {
+                    UIPasteboard.general.string = DYShareLink.shareText(for: item).replacingOccurrences(of: item.webURL.absoluteString, with: s)
+                    saveMessage = nil; copiedLink = true
+                    if !usesClassicLayout { model.message = "短链已复制" }
+                } else {
+                    saveMessage = "短链生成失败，已改为复制长链接"
+                    DYCopyVideoLink.copy(item)
+                }
+            }
+        case "download":
+            guard !saving else { return }
+            saving = true
+            saveMessage = "正在保存…"
+            Task {
+                defer { saving = false }
+                do {
+                    try await DYSaver.save(item, fromOfflineLibrary: fromOfflineLibrary)
+                    saveMessage = item.images.isEmpty ? "视频已保存到相册" : "图集已保存到相册"
+                } catch { saveMessage = "保存失败：\(error.localizedDescription)" }
+            }
+        case "other": showOtherApps = true
+        case "login": showLogin = true
+        case "retry": model.web?.reload()
+        default: break
+        }
+    }
+}
+
+private struct DYForwardSystemShare: UIViewControllerRepresentable {
+    let url: URL
+    func makeUIViewController(context: Context) -> UIActivityViewController { UIActivityViewController(activityItems: [url], applicationActivities: nil) }
+    func updateUIViewController(_ controller: UIActivityViewController, context: Context) {}
+}
+
+struct DYForwardOfficialScreen: View {
+    let item: DYAweme
+    @Environment(\.dismiss) private var dismiss
+    @StateObject private var model = DYForwardWebModel()
+    var body: some View {
+        NavigationStack {
+            VStack(spacing: 0) {
+                HStack {
+                    if model.loading { ProgressView() }
+                    Text(model.message).font(.footnote).foregroundStyle(.themeTextSecondary)
+                    Spacer(minLength: 0)
+                }
+                .padding()
+                .accessibilityIdentifier("douyin.forward.status")
+                DYForwardWebContainer(model: model, url: item.webURL)
+                    .accessibilityIdentifier("douyin.forward.web")
+            }
+            .background(GlassBackground())
+            .navigationTitle("转发给抖音朋友")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("关闭") { dismiss() }.accessibilityIdentifier("douyin.forward.close")
+                }
+                ToolbarItem(placement: .primaryAction) {
+                    Button(model.fullPage ? "返回分享" : "完整官网") { model.toggleFullPage() }
+                }
+            }
+        }
+        .onAppear { DDPlayback.shared.pauseAll(reason: .cover) }
+        .onDisappear {
+            model.stop()
+            DDPlayback.shared.releaseCover()
+        }
+    }
+}
+
+
+@MainActor final class DYForwardWebModel: NSObject, ObservableObject, WKNavigationDelegate, WKUIDelegate {
+    static let cachedNative = DYForwardWebModel(nativeOnly: true)
+    @Published private(set) var accountScope = ""
+    @Published var message = "正在打开抖音官方分享面板…"
+    @Published var loading = true
+    @Published var fullPage = false
+    @Published var contacts: [DYForwardContact] = []
+    @Published var loginRequired = false
+    @Published var sending = false
+    @Published var sendIssue: String?
+    @Published private(set) var unconfirmedShares = Set<String>()
+    let nativeOnly: Bool
+    let layoutFixture: Bool
+    var expectedID = ""
+    weak var web: WKWebView?
+    var retainedWeb: WKWebView?
+    private var preparationCancelled = false
+    private var dispatched = false
+    private var readyForSend = false
+    private var bridgeFailed = false
+    private var navigationGeneration = UUID()
+    private var lastRemoteRefresh: Date?
+    private var opening: Task<Void, Never>?
+    init(nativeOnly: Bool = false) {
+        self.nativeOnly = nativeOnly
+        #if DEBUG && targetEnvironment(simulator)
+        self.layoutFixture = nativeOnly && ProcessInfo.processInfo.environment["RETIK_FORWARD_LAYOUT_FIXTURE"] == "1"
+        #else
+        self.layoutFixture = false
+        #endif
+        super.init()
+        #if DEBUG && targetEnvironment(simulator)
+        if layoutFixture {
+            contacts = (1...9).map { .init(id: "layout-fixture-\($0)", name: "合成测试\($0)", avatar: nil, kind: $0 == 9 ? 2 : 1) }
+            if DYMessageFixture.enabled {
+                contacts = [.init(id: "1|fixture-user-a", name: ProcessInfo.processInfo.environment["RETIK_FORWARD_LONG_NAMES"] == "1" ? "用于验证动态字体与两行截断的长联系人名称" : "青禾", avatar: nil, kind: 1),
+                    .init(id: "2|fixture-group", name: "一起去看海", avatar: nil, kind: 2)]
+                accountScope = DYMessageFixture.scope
+            }
+            loading = false; message = "合成布局测试（不会发送消息）"
+        }
+        #endif
+    }
+
+    func restorePeople(scope: String) {
+        if accountScope != scope {
+            stop(); web?.navigationDelegate = nil; retainedWeb = nil; web = nil
+            navigationGeneration = UUID(); accountScope = scope
+            readyForSend = false; bridgeFailed = false; sending = false; lastRemoteRefresh = nil; expectedID = ""
+        }
+        let cache = DYPeopleCache.shared
+        cache.activate(scope: scope)
+        if contacts != cache.contacts { contacts = cache.contacts }
+        loading = !cache.hasContactsSnapshot
+        message = cache.hasContactsSnapshot ? "已恢复朋友缓存，后台同步变化" : "正在加载分享联系人…"
+        DYLiveModel.log("DDPEOPLE restore contacts=\(contacts.count) warm=\(retainedWeb != nil)")
+        if let web, !sending {
+
+            if lastRemoteRefresh.map({ Date().timeIntervalSince($0) >= 300 }) ?? true { web.reload() }
+            else { openPanel() }
+        }
+    }
+    private struct Snapshot: Decodable {
+        let state: String; let items: [DYForwardContact]
+        let isDelta: Bool?; let removed: [String]?; let revision: String?
+    }
+    func send(to contact: DYForwardContact, itemURL: URL, note: String = "") async -> DYForwardReceipt? {
+        #if DEBUG && targetEnvironment(simulator)
+        if layoutFixture && DYMessageFixture.enabled && ProcessInfo.processInfo.environment["RETIK_SHARE_LAYOUT"] == "1" {
+            guard !sending, contacts.contains(contact) else { return nil }
+            sending = true; preparationCancelled = false; dispatched = false
+            defer { sending = false; dispatched = false }
+            let delay = ProcessInfo.processInfo.environment["RETIK_SHARE_DELAY"]
+            dispatched = delay == "dispatched"
+            try? await Task.sleep(for: .milliseconds(delay == nil ? 350 : 5000))
+            guard !preparationCancelled, !Task.isCancelled else { return nil }
+            dispatched = true
+            return DYForwardReceipt(state: "sent", source: "callback", contact: contact,
+                workID: itemURL.lastPathComponent, accountScope: DYMessageFixture.scope)
+        }
+        #endif
+        guard !layoutFixture else { message = "合成布局测试：未发送任何消息"; return nil }
+        guard !sending, !requiresVerification(contact, itemURL: itemURL), contacts.contains(where: { $0.id == contact.id }) else { return nil }
+        let account = accountScope, target = itemURL.lastPathComponent
+        var confirmed = false
+        sendIssue = nil
+        preparationCancelled = false; dispatched = false
+        sending = true; message = "正在准备转发…"
+        defer { if accountScope == account { sending = false; dispatched = false; if !confirmed { sendIssue = message } } }
+        await DYMessageCache.shared.prepare()
+        guard DYMessageCache.shared.accountScope == account else { message = "登录账号已变化，尚未发送，请重新打开分享"; return nil }
+        let deadline = Date().addingTimeInterval(15)
+        while web == nil && Date() < deadline {
+            guard !Task.isCancelled, !preparationCancelled, accountScope == account else { return nil }
+            try? await Task.sleep(for: .milliseconds(100))
+        }
+        guard let web, accountScope == account else { return nil }
+
+        if expectedID != target {
+            readyForSend = false; bridgeFailed = false; loginRequired = false; expectedID = target
+            web.load(URLRequest(url: itemURL))
+        }
+        while !readyForSend && Date() < deadline && !loginRequired && !bridgeFailed {
+            guard !Task.isCancelled, !preparationCancelled, accountScope == account, expectedID == target else { return nil }
+            try? await Task.sleep(for: .milliseconds(100))
+        }
+        guard !Task.isCancelled, !preparationCancelled, accountScope == account, expectedID == target else { return nil }
+        guard readyForSend else { message = loginRequired ? "请先登录抖音，尚未发送" : "转发组件尚未就绪，尚未发送，请稍后重试"; return nil }
+        dispatched = true
+        message = "正在发送，请稍候…可关闭面板"
+        do {
+            let raw = try await web.callAsyncJavaScript(
+                "return JSON.stringify(await window.__ddNativeForward.send(expected, recipient, note));",
+                arguments: ["expected": expectedID, "recipient": contact.id, "note": note], contentWorld: .page) as? String
+            guard accountScope == account, expectedID == target else { return nil }
+            let data = raw?.data(using: .utf8)
+            let response = data.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: String] }
+            if ["unconfirmed", "note-rejected", "note-unconfirmed"].contains(response?["state"] ?? "unconfirmed") {
+                unconfirmedShares.insert(account + "|" + target + "|" + contact.id)
+            }
+            switch response?["state"] {
+            case "sent":
+                if let receipt = DYForwardReceipt(state: response?["state"], source: response?["source"], contact: contact,
+                    workID: target, accountScope: account) {
+                    confirmed = true
+                    message = "分享成功"
+                    return receipt
+                }
+                message = "发送未确认，请到抖音消息核对，勿重复发送"
+            case "note-unavailable": message = "捎句话暂不可用，尚未发送，请稍后重试或清空附言"
+            case "note-rejected": message = "视频已分享，但捎句话未发送成功，请到消息中核对，勿重复分享"
+            case "note-unconfirmed": message = "视频已分享，捎句话发送结果未确认，请到消息中核对，勿重复分享"
+            case "rejected": message = "抖音未接受本次转发，请到消息中核对"
+            case "not-ready", "wrong-work", "missing-recipient": message = "当前作品或朋友列表已变化，请重新打开转发"
+            default: message = "发送未确认，请到抖音消息核对，勿重复发送"
+            }
+            DYLiveModel.log("DDFORWARD send=\(response?["state"] ?? "unconfirmed") source=\(response?["source"] ?? "unknown") elapsed_ms=\(response?["elapsed_ms"] ?? "unknown")")
+        } catch {
+            guard accountScope == account, expectedID == target else { return nil }
+            message = "发送未确认，请到抖音消息核对，勿重复发送"
+            unconfirmedShares.insert(account + "|" + target + "|" + contact.id)
+            let failure = error as NSError
+            DYLiveModel.log("DDFORWARD send=unconfirmed source=webkit code=\(failure.code)")
+        }
+        return nil
+    }
+
+    func requiresVerification(_ contact: DYForwardContact, itemURL: URL) -> Bool {
+        unconfirmedShares.contains(accountScope + "|" + itemURL.lastPathComponent + "|" + contact.id)
+    }
+
+
+    func cancelPreparation() {
+        guard sending, !dispatched else { return }
+        preparationCancelled = true
+        message = "已取消，尚未发送"
+    }
+
+    func stop() { cancelPreparation(); opening?.cancel(); opening = nil; web?.stopLoading() }
+
+    func warmPanel() {
+        guard let web, web.url?.lastPathComponent == expectedID else { return }
+        openPanel()
+    }
+    func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
+        navigationGeneration = UUID(); readyForSend = false; bridgeFailed = false; opening?.cancel()
+    }
+    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        guard webView.url?.lastPathComponent == expectedID else { return }
+        lastRemoteRefresh = Date(); openPanel()
+    }
+    func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) { fail() }
+    func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+        if (error as NSError).code != NSURLErrorCancelled { fail() }
+    }
+    private func fail() {
+        readyForSend = false; bridgeFailed = true; loading = false
+        message = contacts.isEmpty ? "官网加载失败，请关闭后重试" : "已显示朋友缓存，后台同步暂时失败"
+    }
+    func toggleFullPage() {
+        fullPage.toggle()
+        if fullPage {
+            opening?.cancel()
+            web?.evaluateJavaScript("document.getElementById('dd-forward-focus')?.remove()")
+            message = "抖音官网：请核对朋友后再发送"
+            loading = false
+        } else { openPanel() }
+    }
+    private func openPanel() {
+        opening?.cancel()
+        guard !fullPage else { return }
+        loading = nativeOnly ? !DYPeopleCache.shared.hasContactsSnapshot : true
+        loginRequired = false; bridgeFailed = false
+        if !sending { message = nativeOnly && !contacts.isEmpty ? "已显示朋友缓存，后台同步变化" : nativeOnly ? "正在加载分享联系人…" : "正在打开抖音官方分享面板…" }
+        let generation = navigationGeneration, account = accountScope, work = expectedID
+        opening = Task { [weak self] in
+            for _ in 0..<80 {
+                guard !Task.isCancelled, let self, let web = self.web,
+                      self.navigationGeneration == generation, self.accountScope == account, self.expectedID == work else { return }
+                if let raw = try? await web.evaluateJavaScript(Self.openPanelJS) as? String,
+                   let data = raw.data(using: .utf8),
+                   let response = try? JSONSerialization.jsonObject(with: data) as? [String: String],
+                   let state = response["state"], state == "ready" || state == "login" {
+                    guard !Task.isCancelled, self.navigationGeneration == generation, self.accountScope == account, self.expectedID == work else { return }
+                    if self.nativeOnly {
+                        if state == "login" {
+                            self.readyForSend = false; self.loginRequired = true; self.loading = false
+                            self.message = self.contacts.isEmpty ? "登录抖音后显示可转发的朋友" : "已显示朋友缓存，登录抖音后可转发"
+                            return
+                        }
+                        if let json = try? await web.callAsyncJavaScript("return JSON.stringify(window.__ddNativeForward.read(expected, true));", arguments: ["expected": work], contentWorld: .page) as? String,
+                           let bytes = json.data(using: .utf8), let snapshot = try? JSONDecoder().decode(Snapshot.self, from: bytes),
+                           snapshot.state == "ready" || snapshot.state == "empty" {
+                            guard !Task.isCancelled, self.navigationGeneration == generation, self.accountScope == account, self.expectedID == work else { return }
+                            let cache = DYPeopleCache.shared
+                            guard cache.scope == account else { return }
+                            if snapshot.isDelta == true, let removed = snapshot.removed, !removed.isEmpty {
+                                let deleted = Set(removed)
+                                cache.mergeContacts(cache.contacts.filter { !deleted.contains($0.id) } + snapshot.items, scope: account, complete: true)
+                            } else {
+                                cache.mergeContacts(snapshot.items, scope: account, complete: snapshot.isDelta != true)
+                            }
+                            if self.contacts != cache.contacts { self.contacts = cache.contacts }
+                            self.loginRequired = false; self.loading = false; self.readyForSend = true
+                            if !self.sending { self.message = self.contacts.isEmpty ? "官网暂无可读取的分享联系人" : "选择朋友转发当前作品" }
+                            if let revision = snapshot.revision {
+                                _ = try? await web.callAsyncJavaScript("return window.__ddNativeForward.ack(revision);", arguments: ["revision": revision], contentWorld: .page)
+                            }
+                            DYLiveModel.log("DDFORWARD native-contacts=\(self.contacts.count) changed=\(snapshot.items.count) removed=\(snapshot.removed?.count ?? 0)")
+                            return
+                        }
+                    } else {
+                        self.loading = false
+                        self.message = state == "login" ? "请先在下方登录抖音，再选择朋友" : "使用抖音官方分享面板；请核对朋友后再发送"
+                        DYLiveModel.log("DDFORWARD panel=\(state)")
+                        return
+                    }
+                }
+                try? await Task.sleep(for: .milliseconds(350))
+            }
+            guard !Task.isCancelled, let self, self.navigationGeneration == generation, self.accountScope == account, self.expectedID == work else { return }
+            if let diag = try? await self.web?.evaluateJavaScript("JSON.stringify({path:location.pathname,entries:[...document.querySelectorAll('[data-e2e]')].map(e=>e.getAttribute('data-e2e')).filter(s=>/share/.test(s)),props:(()=>{const e=document.querySelector('[data-e2e=video-player-share]');const k=e&&Object.keys(e).find(k=>k.startsWith('__reactProps'));return k?Object.keys(e[k]):[]})(),panel:!!document.querySelector('[data-e2e=video-share-container]')})") as? String {
+                DYLiveModel.log("DDFORWARD diag=\(diag)")
+            }
+            guard !Task.isCancelled, self.navigationGeneration == generation, self.accountScope == account else { return }
+            self.loading = false; self.readyForSend = false; self.bridgeFailed = true
+            self.message = self.nativeOnly ? (self.contacts.isEmpty ? "朋友同步暂未就绪，请稍后重试" : "已显示朋友缓存，后台同步暂未完成") : "暂未打开官网分享面板，可点“完整官网”手动打开"
+            DYLiveModel.log("DDFORWARD panel=unavailable")
+        }
+    }
+    func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction,
+                 decisionHandler: @escaping @MainActor (WKNavigationActionPolicy) -> Void) {
+        guard let url = action.request.url, ["http", "https", "about", "blob", "data"].contains(url.scheme?.lowercased() ?? "") else {
+            decisionHandler(.cancel); return
+        }
+        decisionHandler(WKNavigationActionPolicy(rawValue: WKNavigationActionPolicy.allow.rawValue + 2) ?? .allow)
+    }
+    func webView(_ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration,
+                 for navigationAction: WKNavigationAction, windowFeatures: WKWindowFeatures) -> WKWebView? {
+        if navigationAction.targetFrame == nil, let url = navigationAction.request.url,
+           ["http", "https"].contains(url.scheme?.lowercased() ?? "") { webView.load(URLRequest(url: url)) }
+        return nil
+    }
+
+
+
+    static let officialRuntimeJS = #"""
+    (() => {
+      if (window.__ddOfficialIM) return;
+      let runtime;
+      window.__ddOfficialIM = () => {
+        try {
+          if (!runtime) {
+            const chunks = window.webpackChunkdouyin_web;
+            if (!Array.isArray(chunks)) return null;
+            chunks.push([['dd-forward-' + Date.now()], {}, loader => { runtime = loader; }]);
+          }
+          if (!runtime?.m) return null;
+          const modules = Object.entries(runtime.m);
+          const adapterModules = modules.filter(([, factory]) => {
+            const source = String(factory);
+            return source.includes('"getConversationByIdWithOnlineAsync"') && source.includes('"sendMessage"') && source.includes('"openConversation"');
+          });
+          if (adapterModules.length !== 1) return null;
+          const adapter = Object.values(runtime(adapterModules[0][0])).find(value =>
+            typeof value?.sendMessage === 'function' && typeof value?.openConversation === 'function' &&
+            typeof value?.getConversationByIdWithOnlineAsync === 'function');
+          if (!adapter) return null;
+          const builderModules = modules.filter(([, factory]) => {
+            const source = String(factory);
+            return source.includes('mention_users') && source.includes('textExtra') && source.includes('AWEME_TEXT') && source.includes('referenceHint');
+          });
+          const builders = builderModules.flatMap(([id]) => Object.values(runtime(id))).filter(value =>
+            typeof value === 'function' && String(value).includes('mention_users') && String(value).includes('textExtra') && String(value).includes('AWEME_TEXT'));
+          return {adapter, buildText: builders.length === 1 ? builders[0] : null};
+        } catch (_) { return null; }
+      };
+    })();
+    """#
+
+
+    static let nativeBridgeJS = officialRuntimeJS + #"""
+    (() => {
+      const identifier = value => {
+        if (typeof value === 'number' && !Number.isSafeInteger(value)) return null;
+        if (typeof value === 'string' || typeof value === 'number' || typeof value === 'bigint') return String(value);
+        return null;
+      };
+      const kind = user => user.type === 2 || user.type === 'group' ? 2 : 1;
+      const key = user => { const id = identifier(user.uid); return id ? kind(user) + '|' + id : null; };
+      function inspect(expected) {
+        if (location.hostname !== 'www.douyin.com' || location.pathname.replace(/\/$/, '') !== '/video/' + expected) return {state: 'wrong-work'};
+        const panel = document.querySelector('[data-e2e="video-share-container"]');
+        if (!panel) return {state: 'not-ready'};
+        if (/登录后分享|扫码登录|登录其他账号/.test(panel.textContent || '')) return {state: 'login'};
+        const fiberKey = Object.keys(panel).find(k => k.startsWith('__reactFiber') || k.startsWith('__reactInternalInstance'));
+        let root = fiberKey && panel[fiberKey];
+        if (root) {
+          let top = root, depth = 0;
+          while (top.return && depth++ < 100) top = top.return;
+          if (top.stateNode?.current && top.stateNode.current !== top && root.alternate) root = root.alternate;
+        }
+        const stack = root ? [root] : [], seen = new Set();
+        let store = null, list = null, confirm = null;
+        while (stack.length && seen.size < 5000) {
+          const node = stack.pop(); if (!node || seen.has(node)) continue; seen.add(node);
+          const p = node.memoizedProps || {};
+          if (p.shareStore && p.shareStore.awemeInfo) store = p.shareStore;
+          if (Array.isArray(p.value?.mixedList)) list = p.value.mixedList;
+
+          if (typeof p.confirmSharee === 'function' && typeof p.closeBoard === 'function' &&
+              typeof p.handleShareSuccess === 'function' && typeof p.handleShareError === 'function') confirm = p.confirmSharee;
+          if (node.child) stack.push(node.child);
+          if (node !== root && node.sibling) stack.push(node.sibling);
+        }
+        if (!store || !list || !confirm) return {state: 'not-ready'};
+        if (identifier(store.awemeInfo.awemeId) !== expected) return {state: 'wrong-work'};
+        return {state: list.length ? 'ready' : 'empty', store, list, confirm};
+      }
+      let peopleBaseline = new Map(), peopleHasBaseline = false, peopleSequence = 0, peoplePending = null;
+      const peopleNonce = Date.now() + '-' + Math.random();
+      window.__ddNativeForward = {
+        read(expected, incremental = false) {
+          const snapshot = inspect(expected), items = [], seen = new Set();
+          for (const user of snapshot.list || []) {
+            const id = key(user), name = user.remark_name || user.nickname;
+            if (!id || seen.has(id) || typeof name !== 'string' || !name.trim()) continue;
+            seen.add(id);
+            const avatar = user.avatar_thumb?.url_list?.[0];
+            items.push({id, name, avatar: typeof avatar === 'string' ? avatar : null, kind: kind(user), secUid: typeof user.sec_uid === 'string' ? user.sec_uid : null});
+          }
+          if (!incremental || !['ready','empty'].includes(snapshot.state)) return {state: snapshot.state, items};
+          const current = new Map(items.map(row => [row.id, JSON.stringify(row)]));
+          const changed = peopleHasBaseline ? items.filter(row => peopleBaseline.get(row.id) !== current.get(row.id)) : items;
+          const removed = peopleHasBaseline ? [...peopleBaseline.keys()].filter(id => !current.has(id)) : [];
+          const revision = peopleNonce + ':' + (++peopleSequence);
+          peoplePending = {revision, rows: current};
+          return {state: snapshot.state, items: changed, removed, isDelta: peopleHasBaseline, revision};
+        },
+        ack(revision) {
+          if (!peoplePending || peoplePending.revision !== revision) return false;
+          peopleBaseline = peoplePending.rows; peopleHasBaseline = true; peoplePending = null;
+          return true;
+        },
+        async send(expected, recipient, note = '') {
+          const snapshot = inspect(expected);
+          if (snapshot.state !== 'ready') return {state: snapshot.state};
+          const user = snapshot.list.find(user => key(user) === recipient);
+          if (!user) return {state: 'missing-recipient'};
+          if (typeof note !== 'string') return {state: 'note-unavailable'};
+          const hasNote = !!note.trim(), official = hasNote ? window.__ddOfficialIM?.() : null;
+          let textMessage;
+          if (hasNote) {
+            if (!official?.buildText) return {state: 'note-unavailable'};
+            try { textMessage = official.buildText({text: note}); } catch (_) { return {state: 'note-unavailable'}; }
+            try {
+              if (!textMessage || JSON.parse(textMessage.content).text !== note) return {state: 'note-unavailable'};
+            } catch (_) { return {state: 'note-unavailable'}; }
+          }
+          const videoResult = await new Promise(resolve => {
+            let complete = false;
+            const started = Date.now();
+            const finish = (state, source) => {
+              if (complete) return;
+              complete = true; clearTimeout(timer);
+              resolve({state, source, elapsed_ms: String(Date.now() - started)});
+            };
+            const timer = setTimeout(() => finish('unconfirmed', 'timeout'), 20000);
+            try {
+              const pending = snapshot.confirm(user, kind(user) === 2 ? 'group' : 'user', snapshot.list,
+                response => finish(response?.success === true ? 'sent' : response?.success === false ? 'rejected' : 'unconfirmed', 'callback'));
+
+
+              Promise.resolve(pending).catch(() => finish('unconfirmed', 'exception'));
+            } catch (e) { finish('unconfirmed', 'exception'); }
+          });
+          if (videoResult.state !== 'sent' || !hasNote) return videoResult;
+
+
+          return await new Promise(resolve => {
+            let complete = false;
+            const finish = (state, source) => {
+              if (complete) return;
+              complete = true; clearTimeout(timer); resolve({state, source});
+            };
+            const timer = setTimeout(() => finish('note-unconfirmed', 'timeout'), 20000);
+            try {
+              const target = kind(user) === 2 ? {conversationId: identifier(user.uid)} : {uid: identifier(user.uid)};
+              const pending = official.adapter.sendMessage({...target, conversationType: kind(user), messageInfo: textMessage,
+                options: {enter_method: 'share_board', beforeSend: () => {}, afterSend: result => {
+                  const success = result?.[0]?.[0]?.res?.success;
+                  finish(success === true ? 'sent' : success === false ? 'note-rejected' : 'note-unconfirmed', 'callback');
+                }}});
+              Promise.resolve(pending).catch(() => finish('note-unconfirmed', 'exception'));
+            } catch (_) { finish('note-unconfirmed', 'exception'); }
+          });
+        }
+      };
+    })()
+    """#
+
+
+    static let openPanelJS = #"""
+    (() => {
+      const result = state => JSON.stringify({state});
+      if (location.hostname !== 'www.douyin.com' || !/^\/video\/\d+\/?$/.test(location.pathname)) return result('wrong-page');
+      const entry = document.querySelector('[data-e2e="video-share-icon-container"]') || document.querySelector('[data-e2e="video-player-share"]');
+      if (!entry) return result('loading');
+      let panel = document.querySelector('[data-e2e="video-share-container"]');
+      if (!panel || !panel.textContent.trim()) {
+        for (let node = entry, depth = 0; node && depth < 5; node = node.parentElement, depth++) {
+          const key = Object.keys(node).find(k => k.startsWith('__reactProps'));
+          const hover = key && node[key] && node[key].onMouseEnter;
+          if (typeof hover !== 'function') continue;
+          hover({currentTarget: node, target: entry, preventDefault(){}, stopPropagation(){}});
+          return result('loading');
+        }
+        return result('loading');
+      }
+      if (!document.getElementById('dd-forward-focus')) {
+        const style = document.createElement('style'); style.id = 'dd-forward-focus';
+        style.textContent = `
+          body { margin: 0 !important; overflow: hidden !important; }
+          body * { visibility: hidden !important; }
+          [data-dd-forward-ancestor] { transform: none !important; filter: none !important; overflow: visible !important; contain: none !important; }
+          [data-e2e="video-share-container"], [data-e2e="video-share-container"] * { visibility: visible !important; }
+          [data-e2e="video-share-container"] { position: fixed !important; inset: 0 !important; width: 100vw !important; height: 100vh !important; z-index: 2147483000 !important; overflow: auto !important; }
+          [data-e2e="video-share-container"] > div { display: flex !important; width: 100% !important; max-width: 100% !important; min-width: 0 !important; min-height: 100% !important; box-sizing: border-box !important; }
+        `;
+        document.head.appendChild(style);
+        for (let n = panel.parentElement; n && n !== document.body; n = n.parentElement) {
+          n.setAttribute('data-dd-forward-ancestor', '');
+        }
+      }
+      const text = panel.textContent || '';
+      return result(/登录后分享|扫码登录|登录其他账号/.test(text) ? 'login' : 'ready');
+    })()
+    """#
+}
+
+private struct DYForwardWebContainer: UIViewRepresentable {
+    @ObservedObject var model: DYForwardWebModel
+    let url: URL
+    func makeUIView(context: Context) -> WKWebView {
+
+        if let existing = model.retainedWeb {
+            model.web = existing
+            existing.navigationDelegate = model; existing.uiDelegate = model
+            if model.sending { return existing }
+            if existing.url?.lastPathComponent != url.lastPathComponent {
+                model.expectedID = url.lastPathComponent
+                existing.load(URLRequest(url: url))
+            } else {
+                model.warmPanel()
+            }
+            return existing
+        }
+        let config = WKWebViewConfiguration()
+        config.websiteDataStore = .default()
+        config.allowsInlineMediaPlayback = true
+        config.mediaTypesRequiringUserActionForPlayback = .all
+        config.userContentController.addUserScript(WKUserScript(source: DYForwardWebModel.nativeBridgeJS,
+                                                               injectionTime: .atDocumentEnd, forMainFrameOnly: true))
+        config.userContentController.addUserScript(WKUserScript(source: #"""
+        (() => {
+          const media = HTMLMediaElement.prototype;
+          media.play = function(){ this.muted = true; try { this.pause() } catch(e){} return Promise.resolve() };
+          const fix = () => {
+            let meta = document.querySelector('meta[name=viewport]');
+            if (!meta && document.head) { meta = document.createElement('meta'); meta.name = 'viewport'; document.head.appendChild(meta) }
+            if (meta) meta.content = 'width=device-width,initial-scale=1,maximum-scale=1,viewport-fit=cover';
+          };
+          document.addEventListener('DOMContentLoaded', fix); fix();
+        })()
+        """#, injectionTime: .atDocumentStart, forMainFrameOnly: true))
+        DYLogoutBlock.install(in: config)
+        DYKeyStateProbe.install(in: config, tag: "forward")
+        let web = WKWebView(frame: .zero, configuration: config)
+        web.customUserAgent = DouyinWeb.userAgent
+        web.navigationDelegate = model; web.uiDelegate = model; model.web = web
+        model.expectedID = url.lastPathComponent
+        #if DEBUG
+        web.isInspectable = true
+        #endif
+        web.load(URLRequest(url: url))
+        model.retainedWeb = web
+        return web
+    }
+    func updateUIView(_ uiView: WKWebView, context: Context) {
+        if !model.sending, uiView.url?.lastPathComponent != url.lastPathComponent, model.expectedID != url.lastPathComponent {
+            model.expectedID = url.lastPathComponent
+            uiView.load(URLRequest(url: url))
+        }
+    }
+}
+
+private struct DYMessagePlay: Identifiable {
+    let id = UUID()
+    let item: DYAweme
+    var focus: DYCommentFocus? = nil
+}
+
+extension DYMessagesScreen {
+
+    static func badge(_ groups: [DYNoticeCount]) -> Int {
+        if let all = groups.first(where: { $0.group == DYNoticeGroup.all.rawValue }) { return all.count }
+        return groups.reduce(0) { $0 + $1.count }
+    }
+}
+
+private struct DYForwardActionKey: EnvironmentKey {
+    static let defaultValue: (() -> Void)? = nil
+}
+private extension EnvironmentValues {
+    var dyForwardAction: (() -> Void)? {
+        get { self[DYForwardActionKey.self] }
+        set { self[DYForwardActionKey.self] = newValue }
+    }
+}
+
+
+struct DYForwardPresentation: ViewModifier {
+    let item: DYAweme
+    var fromOfflineLibrary = false
+    var onVisibilityChanged: ((Bool) -> Void)? = nil
+    @State private var showing = false
+    func body(content: Content) -> some View {
+        content.environment(\.dyForwardAction, { showing = true })
+            .onChange(of: showing) { _, visible in onVisibilityChanged?(visible) }
+            .fullScreenCover(isPresented: $showing) {
+                DYForwardScreen(item: item, fromOfflineLibrary: fromOfflineLibrary).presentationBackground(.clear)
+            }
+    }
+}
+
+struct DYForwardMenu: View {
+    let item: DYAweme
+    let bridge: DouyinBridge?
+    let foreground: Color
+    @Environment(\.dyForwardAction) private var showFriends
+    var body: some View {
+        Button { showFriends?() } label: {
+            Label("转发", systemImage: "arrowshape.turn.up.right")
+        }
+        .disabled(showFriends == nil)
+        .accessibilityIdentifier("douyin.forward.menu")
+    }
+}
+
+
+
+@MainActor enum DYMessageOpenProbe {
+    private static var tapAt: CFTimeInterval = 0
+    private static var builtAt: CFTimeInterval = 0
+    static func tapped() { tapAt = CACurrentMediaTime(); builtAt = 0 }
+
+    static func built() { if tapAt > 0, builtAt == 0 { builtAt = CACurrentMediaTime() } }
+    static func appeared() {
+        guard tapAt > 0 else { return }
+        let b = builtAt > 0 ? Int((builtAt - tapAt) * 1000) : -1
+        DYLiveModel.log("DDMSGOPEN tap→built=\(b)ms tap→appear=\(Int((CACurrentMediaTime() - tapAt) * 1000))ms")
+        tapAt = 0
+    }
+}
+
+
+
+@MainActor enum DYChatMedia {
+    static let pauseJS = "document.querySelectorAll('video,audio').forEach(m=>{try{m.pause()}catch(e){}});true"
+    static func silence(_ web: WKWebView?, reason: String) {
+        guard let web else { return }
+        web.pauseAllMediaPlayback { }
+        web.evaluateJavaScript(pauseJS) { _, _ in }
+        DYLiveModel.log("DDCHATMEDIA pause reason=\(reason)")
+    }
+}
+
+
+
+enum DYWindowSplit {
+    @MainActor static var isSplit: Bool {
+        guard let scene = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }).first(where: { $0.activationState == .foregroundActive })
+                ?? UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }).first,
+              let window = scene.windows.first(where: \.isKeyWindow) ?? scene.windows.first else { return false }
+        return window.bounds.width < scene.screen.bounds.width - 1
+    }
+}
+
+
+
+
+struct DYForwardSearchField: UIViewRepresentable {
+    @Binding var text: String
+    var autoFocus = false
+
+    func makeCoordinator() -> Coordinator { Coordinator(text: $text) }
+
+    func makeUIView(context: Context) -> UITextField {
+        let f = UITextField()
+        f.placeholder = "搜索"
+        f.borderStyle = .none
+        f.clearButtonMode = .never
+        f.returnKeyType = .search
+        f.autocapitalizationType = .none
+        f.autocorrectionType = .no
+        f.font = .preferredFont(forTextStyle: .body)
+        f.delegate = context.coordinator
+        f.addTarget(context.coordinator, action: #selector(Coordinator.changed(_:)), for: .editingChanged)
+        f.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        f.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        if autoFocus {
+
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) { [weak f] in
+                guard let f else { return }
+                let ok = f.becomeFirstResponder()
+                DYLiveModel.log("DDFWDSEARCH auto-focus ok=\(ok) window=\(f.window != nil)")
+            }
+        }
+        return f
+    }
+
+    func updateUIView(_ f: UITextField, context: Context) {
+        if f.text != text { f.text = text }
+    }
+
+
+    static func dismantleUIView(_ f: UITextField, coordinator: Coordinator) {
+        coordinator.allowEnd = true
+        f.resignFirstResponder()
+    }
+
+    final class Coordinator: NSObject, UITextFieldDelegate {
+        var text: Binding<String>
+        init(text: Binding<String>) { self.text = text }
+        @objc func changed(_ f: UITextField) { text.wrappedValue = f.text ?? "" }
+
+
+        var allowEnd = false
+        func textFieldDidBeginEditing(_ f: UITextField) { allowEnd = false; DYLiveModel.log("DDFWDSEARCH begin-editing") }
+        func textFieldShouldEndEditing(_ f: UITextField) -> Bool {
+            if allowEnd || f.window == nil { return true }
+
+            DispatchQueue.main.async {
+                let thief = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+                    .flatMap(\.windows).compactMap { $0.dyFirstResponderName }.first ?? "-"
+                DYLiveModel.log("DDFWDSEARCH refused-steal by=\(thief)")
+            }
+            return false
+        }
+        func textFieldDidEndEditing(_ f: UITextField) { DYLiveModel.log("DDFWDSEARCH end-editing") }
+        func textFieldShouldReturn(_ f: UITextField) -> Bool { allowEnd = true; f.resignFirstResponder(); return true }
+    }
+}
+
+private extension UIView {
+
+    var dyFirstResponderName: String? {
+        if isFirstResponder { return String(describing: type(of: self)) }
+        for sub in subviews { if let n = sub.dyFirstResponderName { return n } }
+        return nil
+    }
+}

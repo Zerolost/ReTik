@@ -1,0 +1,99 @@
+name: ReTik
+options:
+  bundleIdPrefix: com.zerolost
+  deploymentTarget:
+    iOS: "26.0"
+  createIntermediateGroups: true
+packages:
+  VLCKitSPM:
+    path: Vendor/VLCKit
+settings:
+  base:
+    MARKETING_VERSION: 1.7.5
+    CURRENT_PROJECT_VERSION: "131"
+    SWIFT_VERSION: "5.0"
+
+    OTHER_SWIFT_FLAGS: "$(inherited) -file-prefix-map $(HOME)=~ -debug-prefix-map $(HOME)=~"
+    OTHER_CFLAGS: "$(inherited) -ffile-prefix-map=$(HOME)=~"
+    DEVELOPMENT_TEAM: ""
+targets:
+  ReTik:
+    type: application
+    platform: iOS
+    sources:
+      - path: ReTik
+    dependencies:
+      - package: VLCKitSPM
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.zerolost.retik
+        PRODUCT_NAME: ReTik
+
+        SWIFT_OBJC_BRIDGING_HEADER: ReTik/ReTik-Bridging-Header.h
+        INFOPLIST_KEY_CFBundleDisplayName: ReTik
+        TARGETED_DEVICE_FAMILY: "1,2"
+        CODE_SIGN_STYLE: Automatic
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        GENERATE_INFOPLIST_FILE: YES
+        INFOPLIST_KEY_UILaunchScreen_Generation: YES
+        INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents: YES
+        INFOPLIST_KEY_UISupportedInterfaceOrientations: "UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight"
+        INFOPLIST_KEY_UISupportedInterfaceOrientations_iPad: "UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight"
+        INFOPLIST_KEY_ITSAppUsesNonExemptEncryption: NO
+        INFOPLIST_KEY_NSAppTransportSecurity_NSAllowsArbitraryLoads: YES
+        INFOPLIST_KEY_NSPhotoLibraryAddUsageDescription: 保存视频和图集到相册
+        INFOPLIST_KEY_NSCameraUsageDescription: 发布作品时拍摄视频或照片
+        INFOPLIST_KEY_NSMicrophoneUsageDescription: 发布作品时录制视频的声音
+        INFOPLIST_KEY_NSPhotoLibraryUsageDescription: 发布作品时从相册选择视频或图片
+    info:
+      path: ReTik/Info.plist
+      properties:
+        CFBundleShortVersionString: "$(MARKETING_VERSION)"
+        CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
+        NSAppTransportSecurity:
+          NSAllowsArbitraryLoads: true
+
+        UIBackgroundModes: [audio]
+
+        CADisableMinimumFrameDurationOnPhone: true
+  ReTikUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources:
+      - path: ReTikUITests
+    dependencies:
+      - target: ReTik
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.zerolost.retik.uitests
+        GENERATE_INFOPLIST_FILE: YES
+        TEST_TARGET_NAME: ReTik
+  ReTikVideoFitTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources:
+      - path: ReTik/DYAutoPiP.swift
+      - path: ReTik/DYVideoFit.swift
+      - path: ReTik/DYShareLinkParse.swift
+      - path: ReTik/DYKeyStateProbe.swift
+      - path: ReTikTests
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.zerolost.retik.videofit.tests
+        GENERATE_INFOPLIST_FILE: YES
+schemes:
+  ReTik:
+    build:
+      targets:
+        ReTik: all
+        ReTikUITests: [test]
+    test:
+      targets:
+        - ReTikUITests
+  ReTikVideoFitTests:
+    build:
+      targets:
+        ReTikVideoFitTests: [test]
+    test:
+      targets:
+        - ReTikVideoFitTests
