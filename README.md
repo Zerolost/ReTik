@@ -16,23 +16,11 @@ ReTik 是一个独立维护的开源项目，提供推荐、关注、直播、�
 - 多种播放工具栏和主题模式
 - 在 App 内打开 LCSign 完成签名与更新
 
-## 构建
-
-项目支持 iOS / iPadOS 26.0 及以上。GitHub Actions 使用 Xcode 27 构建设备版未签名 IPA，并上传 IPA 与 SHA-256 校验文件。
-
-```sh
-xcodebuild archive \
-  -project ReTik.xcodeproj \
-  -scheme ReTik \
-  -configuration Release \
-  -sdk iphoneos
-```
-
-构建完成后，可使用 [LCSign](https://www.sign.lc/install) 导入 IPA、配置签名并安装到设备。
+可使用 [LCSign](https://www.sign.lc/install) 导入 IPA、配置签名并安装到设备。
 
 ## 致谢
 
-ReTik 的基础工程和部分设计思路来自 [DuoDuo](https://github.com/Zerolost/DouDuo-For-iPhone)。感谢 DuoDuo 贡献者对 SwiftUI 播放、折叠屏布局和抖音接口适配的探索。ReTik 在独立仓库中继续维护，并保留上游许可证与第三方代码声明。
+ReTik 的基础工程和部分设计思路来自 [DuoDuo](https://github.com/81199000/DouDuo)。感谢 DuoDuo 贡献者对 SwiftUI 播放、折叠屏布局和抖音接口适配的探索。ReTik 在独立仓库中继续维护，并保留上游许可证与第三方代码声明。
 
 ## 许可证
 
