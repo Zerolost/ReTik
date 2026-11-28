@@ -1,4 +1,4 @@
-<p align="center"><img src="docs/brand/app-icon.png" width="128" alt="ReTik icon"></p>
+<p align="center"><img src="https://raw.githubusercontent.com/Zerolost/ReTik/main/docs/brand/app-icon.png" width="128" alt="ReTik icon"></p>
 
 <h1 align="center">ReTik</h1>
 
