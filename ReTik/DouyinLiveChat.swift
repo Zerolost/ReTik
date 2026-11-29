@@ -46,6 +46,7 @@ final class DYLiveChat: NSObject, ObservableObject, WKNavigationDelegate, WKScri
 
         cfg.userContentController.addUserScript(WKUserScript(source: Self.imHookJS, injectionTime: .atDocumentStart, forMainFrameOnly: true))
         DYKeyStateProbe.install(in: cfg, tag: "livechat")
+        DYWebErrorProbe.install(in: cfg, tag: "livechat")
         DYLogoutBlock.install(in: cfg)
         web = WKWebView(frame: CGRect(x: 0, y: 0, width: 1280, height: 800), configuration: cfg)
         web.customUserAgent = DouyinWeb.userAgent
@@ -303,6 +304,14 @@ final class DYLiveChat: NSObject, ObservableObject, WKNavigationDelegate, WKScri
         stats = DYLiveRoomStats()
         web.stopLoading()
         web.loadHTMLString("", baseURL: nil)
+    }
+
+    func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
+        DYWebErrorProbe.nativeFailure("livechat.navigation", web: webView, error: error)
+    }
+
+    func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+        DYWebErrorProbe.nativeFailure("livechat.provisional", web: webView, error: error)
     }
 
     func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction,

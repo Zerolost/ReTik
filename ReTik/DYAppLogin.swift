@@ -275,6 +275,7 @@ final class DYLoginPage: NSObject, ObservableObject, WKNavigationDelegate {
         cfg.websiteDataStore = .default()
         DYTrustLogin.install(in: cfg)
         DYKeyStateProbe.install(in: cfg, tag: "login")
+        DYWebErrorProbe.install(in: cfg, tag: "login")
         web = WKWebView(frame: CGRect(x: 0, y: 0, width: 420, height: 760), configuration: cfg)
         web.customUserAgent = DouyinWeb.userAgent
         super.init()
@@ -365,6 +366,14 @@ final class DYLoginPage: NSObject, ObservableObject, WKNavigationDelegate {
     }
 
     deinit { poll?.invalidate() }
+
+    func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
+        DYWebErrorProbe.nativeFailure("login.navigation", web: webView, error: error)
+    }
+
+    func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+        DYWebErrorProbe.nativeFailure("login.provisional", web: webView, error: error)
+    }
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         ready = webView.url?.path.hasPrefix("/login_page") == true

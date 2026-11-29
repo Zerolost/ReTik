@@ -232,6 +232,14 @@ final class DouyinWebModel: NSObject, ObservableObject, WKNavigationDelegate, WK
         DYChatWebSession.shared.noteProvisionalNavigation()
     }
 
+    func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
+        DYWebErrorProbe.nativeFailure("web.navigation", web: webView, error: error)
+    }
+
+    func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+        DYWebErrorProbe.nativeFailure("web.provisional", web: webView, error: error)
+    }
+
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         if DYDMProbe.enabled, webView === DYMessageCache.shared.chatModel.web {
             DYChatWebSession.shared.noteDidFinish()
@@ -546,6 +554,7 @@ struct DouyinWebContainer: UIViewRepresentable {
         DDWebAppearance.install(in: cfg)
         cfg.websiteDataStore = .default()
         DYKeyStateProbe.install(in: cfg, tag: isChat ? "chat" : "web")
+        DYWebErrorProbe.install(in: cfg, tag: isChat ? "chat" : "web")
         #if DEBUG
         if DYMessageFixture.enabled && isChat { cfg.websiteDataStore = .nonPersistent() }
         #endif

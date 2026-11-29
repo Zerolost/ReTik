@@ -52,3 +52,47 @@ enum DYKeyStateProbe {
         }
     }
 }
+
+
+@MainActor
+enum DYWebErrorProbe {
+    static let handlerName = "retikWebError"
+
+    static func install(in configuration: WKWebViewConfiguration, tag: String) {
+        configuration.userContentController.addUserScript(WKUserScript(source: script(tag: tag), injectionTime: .atDocumentStart, forMainFrameOnly: false))
+        configuration.userContentController.add(Handler(), name: handlerName)
+    }
+
+    static func nativeFailure(_ tag: String, web: WKWebView?, error: Error) {
+        let ns = error as NSError
+        let location = [web?.url?.host, web?.url?.path].compactMap { $0 }.joined()
+        let message = ns.localizedDescription.replacingOccurrences(of: "\n", with: " ").prefix(240)
+        DYLiveModel.log("DDJSNATIVE tag=\(tag) domain=\(ns.domain) code=\(ns.code) message=\(message) location=\(location.isEmpty ? "-" : location)")
+    }
+
+    private static func script(tag: String) -> String {
+        let safeTag = tag.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"")
+        return """
+        (() => {
+          if (window.__retikWebErrorProbe) return;
+          window.__retikWebErrorProbe = 1;
+          const tag = "\(safeTag)";
+          const clean = value => String(value || '').replace(/[?#].*$/, '').slice(0, 240);
+          const send = (kind, message, source, line, column) => {
+            try {
+              window.webkit.messageHandlers.\(handlerName).postMessage(JSON.stringify({tag, kind, message: clean(message), source: clean(source), line: Number(line) || 0, column: Number(column) || 0, host: location.host, path: location.pathname.slice(0, 120)}));
+            } catch (_) {}
+          };
+          window.addEventListener('error', event => send('error', event.message, event.filename, event.lineno, event.colno), true);
+          window.addEventListener('unhandledrejection', event => send('unhandledrejection', event.reason && (event.reason.message || event.reason), '', 0, 0), true);
+        })();
+        """
+    }
+
+    final class Handler: NSObject, WKScriptMessageHandler {
+        func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
+            guard let body = message.body as? String, body.count <= 900 else { return }
+            DYLiveModel.log("DDJSERR " + body)
+        }
+    }
+}

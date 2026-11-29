@@ -88,6 +88,7 @@ final class DYUploadPage: NSObject, ObservableObject, WKNavigationDelegate, WKUI
         cfg.userContentController.addUserScript(WKUserScript(source: Self.fitJS, injectionTime: .atDocumentStart, forMainFrameOnly: true))
         DYTrustLogin.install(in: cfg)
         DYLogoutBlock.install(in: cfg)
+        DYWebErrorProbe.install(in: cfg, tag: "upload")
         web = WKWebView(frame: .zero, configuration: cfg)
         web.customUserAgent = DouyinWeb.userAgent
         web.allowsBackForwardNavigationGestures = true
@@ -128,10 +129,13 @@ final class DYUploadPage: NSObject, ObservableObject, WKNavigationDelegate, WKUI
 
         DYLiveModel.log("DDUPLOAD page path=\(webView.url?.host ?? "-")\(webView.url?.path ?? "")")
     }
-    func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) { loading = false }
+    func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
+        loading = false
+        DYWebErrorProbe.nativeFailure("upload.navigation", web: webView, error: error)
+    }
     func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
         loading = false
-        DYLiveModel.log("DDUPLOAD fail \((error as NSError).code)")
+        DYWebErrorProbe.nativeFailure("upload.provisional", web: webView, error: error)
     }
 
 
