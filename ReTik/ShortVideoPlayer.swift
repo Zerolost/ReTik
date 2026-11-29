@@ -109,6 +109,7 @@ final class DDPlayback {
         lock.unlock()
         let previous = pauseReason
         pauseReason = .inactive
+        appIsActive = false
         stops.forEach { $0() }
         if pauseReason == .inactive { pauseReason = previous }
     }

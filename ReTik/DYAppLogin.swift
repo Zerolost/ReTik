@@ -268,7 +268,8 @@ final class DYLoginPage: NSObject, ObservableObject, WKNavigationDelegate {
     let web: WKWebView
     private var poll: Timer?
     private var ready = false
-    private var pending: [String] = []
+    private var pending: [(script: String, arguments: [String: Any], tag: String)] = []
+    private var navigationGeneration = 0
 
     override init() {
         let cfg = WKWebViewConfiguration()

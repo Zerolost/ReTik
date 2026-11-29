@@ -21,56 +21,61 @@ enum DouyinWeb {
 
     static let bootstrapJS = #"""
     (() => {
-      if (window.__wuweiDouyin) return; window.__wuweiDouyin = true;
+      const install = () => {
+        if (window.__wuweiDouyin) return true;
+        const root = document.documentElement;
+        if (!root) return false;
+        window.__wuweiDouyin = true;
 
+        window.__wuweiFixViewport = () => {
+          const vw = window.__wuweiViewW || window.screen.width;
+          const uz = window.__wuweiZoom || 1;
+          const L = Math.round(Math.max(vw / uz, window.__wuweiMinWidth || 760));
+          const sc = (vw / L).toFixed(4);
+          const want = `width=${L},initial-scale=${sc},minimum-scale=${sc},maximum-scale=${sc},user-scalable=no,viewport-fit=cover`;
+          let m = document.querySelector('meta[name=viewport]');
+          if (!m) { if (!document.head) return; m = document.createElement('meta'); m.name = 'viewport'; document.head.appendChild(m); }
+          if (m.content !== want) {
+            m.content = want;
+            clearTimeout(window.__wuweiRz);
+            window.__wuweiRz = setTimeout(() => window.dispatchEvent(new Event('resize')), 60);
+          }
+        };
+        const fixViewport = window.__wuweiFixViewport;
+        fixViewport();
+        new MutationObserver(fixViewport).observe(root, { childList: true, subtree: true });
 
-      window.__wuweiFixViewport = () => {
-        const vw = window.__wuweiViewW || window.screen.width;
-        const uz = window.__wuweiZoom || 1;
-        const L = Math.round(Math.max(vw / uz, window.__wuweiMinWidth || 760));
-        const sc = (vw / L).toFixed(4);
-        const want = `width=${L},initial-scale=${sc},minimum-scale=${sc},maximum-scale=${sc},user-scalable=no,viewport-fit=cover`;
-        let m = document.querySelector('meta[name=viewport]');
-        if (!m) { if (!document.head) return; m = document.createElement('meta'); m.name = 'viewport'; document.head.appendChild(m); }
-        if (m.content !== want) {
-          m.content = want;
-
-          clearTimeout(window.__wuweiRz);
-          window.__wuweiRz = setTimeout(() => window.dispatchEvent(new Event('resize')), 60);
-        }
+        let sx = 0, sy = 0, st = 0, armed = false;
+        const inFeed = t => {
+          if (!t || !t.closest) return false;
+          if (t.closest('[data-e2e="comment-list"], [class*="comment"], input, textarea')) return false;
+          return !!t.closest('[data-e2e="feed-active-video"], [data-e2e="slideList"]');
+        };
+        const key = k => {
+          const o = { key: k, code: k, keyCode: k === 'ArrowDown' ? 40 : 38, which: k === 'ArrowDown' ? 40 : 38, bubbles: true };
+          document.dispatchEvent(new KeyboardEvent('keydown', o));
+          document.dispatchEvent(new KeyboardEvent('keyup', o));
+        };
+        window.__wuweiKey = key;
+        document.addEventListener('touchstart', e => {
+          if (e.touches.length !== 1) { armed = false; return; }
+          armed = inFeed(e.target);
+          sx = e.touches[0].clientX; sy = e.touches[0].clientY; st = Date.now();
+        }, { passive: true, capture: true });
+        document.addEventListener('touchmove', e => {
+          if (!armed) return;
+          const dx = e.touches[0].clientX - sx, dy = e.touches[0].clientY - sy;
+          if (Math.abs(dy) > Math.abs(dx)) e.preventDefault();
+        }, { passive: false, capture: true });
+        document.addEventListener('touchend', e => {
+          if (!armed) return; armed = false;
+          const t = e.changedTouches[0]; const dx = t.clientX - sx, dy = t.clientY - sy;
+          if (Math.abs(dy) < 50 || Math.abs(dy) < Math.abs(dx) * 1.3 || Date.now() - st > 900) return;
+          key(dy < 0 ? 'ArrowDown' : 'ArrowUp');
+        }, { passive: true, capture: true });
+        return true;
       };
-      const fixViewport = window.__wuweiFixViewport;
-      fixViewport();
-      new MutationObserver(fixViewport).observe(document.documentElement, { childList: true, subtree: true });
-
-      let sx = 0, sy = 0, st = 0, armed = false;
-      const inFeed = t => {
-        if (!t || !t.closest) return false;
-        if (t.closest('[data-e2e="comment-list"], [class*="comment"], input, textarea')) return false;
-        return !!t.closest('[data-e2e="feed-active-video"], [data-e2e="slideList"]');
-      };
-      const key = k => {
-        const o = { key: k, code: k, keyCode: k === 'ArrowDown' ? 40 : 38, which: k === 'ArrowDown' ? 40 : 38, bubbles: true };
-        document.dispatchEvent(new KeyboardEvent('keydown', o));
-        document.dispatchEvent(new KeyboardEvent('keyup', o));
-      };
-      window.__wuweiKey = key;
-      document.addEventListener('touchstart', e => {
-        if (e.touches.length !== 1) { armed = false; return; }
-        armed = inFeed(e.target);
-        sx = e.touches[0].clientX; sy = e.touches[0].clientY; st = Date.now();
-      }, { passive: true, capture: true });
-      document.addEventListener('touchmove', e => {
-        if (!armed) return;
-        const dx = e.touches[0].clientX - sx, dy = e.touches[0].clientY - sy;
-        if (Math.abs(dy) > Math.abs(dx)) e.preventDefault();
-      }, { passive: false, capture: true });
-      document.addEventListener('touchend', e => {
-        if (!armed) return; armed = false;
-        const t = e.changedTouches[0]; const dx = t.clientX - sx, dy = t.clientY - sy;
-        if (Math.abs(dy) < 50 || Math.abs(dy) < Math.abs(dx) * 1.3 || Date.now() - st > 900) return;
-        key(dy < 0 ? 'ArrowDown' : 'ArrowUp');
-      }, { passive: true, capture: true });
+      if (!install()) document.addEventListener('DOMContentLoaded', install, { once: true });
     })();
     """#
 }

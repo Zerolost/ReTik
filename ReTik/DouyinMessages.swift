@@ -674,7 +674,7 @@ struct DYMessagesScreen: View {
     @State private var selectedNoticeGroups: [DYMsgRoute: DYNoticeGroup] = [:]
 
     private static let messageToolbarInset: CGFloat = 56
-    private static let messageToolbarContentClearance: CGFloat = 48
+    fileprivate static let messageToolbarContentClearance: CGFloat = 48
     private var messageRouteAnimation: Animation {
         reduceMotion ? .easeInOut(duration: 0.12) : .easeInOut(duration: 0.26)
     }
@@ -1970,15 +1970,9 @@ struct DYMessagesScreen: View {
 
     private var root: some View {
         VStack(spacing: 0) {
-            HStack {
-                Text("消息").font(compactSidebar ? .headline : .title2.weight(.semibold))
-                Spacer(minLength: 0)
-            }
-            .padding(.horizontal, 20)
-            .frame(height: theme.messages.headerHeight)
-            .padding(.top, messageTopInset)
-            .background(theme.messages.sidebarTint)
-            .accessibilityIdentifier("douyin.messages.list.title")
+            Color.clear
+                .frame(height: messageTopInset + Self.messageToolbarContentClearance)
+                .accessibilityHidden(true)
             Divider()
             List {
                 Group {
@@ -2399,31 +2393,8 @@ struct DYNoticeListScreen: View {
     @ViewBuilder
     private var presentedList: some View {
         if embedded {
-            VStack(spacing: 0) {
-                HStack {
-                    Spacer(minLength: 0)
-                    if route.filters.count > 1 {
-                        Menu { filterChoices } label: {
-                            HStack(spacing: 6) {
-                                Text(route.filterTitle(group))
-                                Image(systemName: "chevron.down").font(.caption)
-                            }
-                            .font(.headline)
-                            .padding(.vertical, 14)
-                            .contentShape(Rectangle())
-                        }
-                        .accessibilityIdentifier("douyin.notice.filter")
-                    } else {
-                        Text(route.title).font(.headline).padding(.vertical, 14)
-                    }
-                    Spacer(minLength: 0)
-                }
-                .frame(minHeight: theme.messages.headerHeight)
-                .padding(.top, topInset)
-                .background(Color.ddBackground)
-                Divider()
-                list
-            }
+            list
+                .padding(.top, topInset + DYMessagesScreen.messageToolbarContentClearance)
         } else {
             list
                 .navigationTitle(route.filterTitle(group))
