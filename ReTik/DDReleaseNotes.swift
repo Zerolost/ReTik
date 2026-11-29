@@ -85,7 +85,7 @@ struct DDReleaseNotesSheet: View {
         @Environment(\.dismiss) private var dismiss
     @State private var text: String?
     @State private var failed = false
-    @State private var showLCSign = false
+    @Environment(\.openURL) private var openURL
 
     private var version: String {
         switch mode { case .update(let u): u.version; case .whatsNew(let v): v }
@@ -124,13 +124,10 @@ struct DDReleaseNotesSheet: View {
                 }
                 if case .update = mode {
                     ToolbarItem(placement: .confirmationAction) {
-                        Button("在 LCSign 中更新") { showLCSign = true }.accessibilityIdentifier("whatsnew.update")
+                        Button("在 LCSign 中更新") { openURL(DDUpdateChecker.lcSignImportURL(for: DDUpdateChecker.ipaURL(for: version))) }.accessibilityIdentifier("whatsnew.update")
                     }
                 }
             }
-        }
-        .sheet(isPresented: $showLCSign) {
-            ReTikSafariView(url: DDUpdateChecker.updatePage).ignoresSafeArea()
         }
         .task {
             if text != nil { return }

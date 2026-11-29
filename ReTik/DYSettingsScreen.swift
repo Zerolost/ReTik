@@ -1,13 +1,4 @@
 import SwiftUI
-import SafariServices
-
-struct ReTikSafariView: UIViewControllerRepresentable {
-    let url: URL
-    func makeUIViewController(context: Context) -> SFSafariViewController { SFSafariViewController(url: url) }
-    func updateUIViewController(_ controller: SFSafariViewController, context: Context) {}
-}
-
-
 
 struct DYSettingsScreen: View {
 
@@ -199,7 +190,6 @@ struct DDAboutScreen: View {
     @Environment(\.colorScheme) private var scheme
     @Environment(\.openURL) private var openURL
     @State private var showNotes = false
-    @State private var showLCSign = false
 
     var body: some View {
         List {
@@ -222,9 +212,9 @@ struct DDAboutScreen: View {
                     DDSettingRow(icon: "sparkles", tint: .purple, title: "本版更新内容") { link }
                 }
                 .accessibilityIdentifier("douyin.about.notes")
-                Button { showLCSign = true } label: {
+                Button { openURL(DDUpdateChecker.lcSignImportURL(for: DDUpdateChecker.ipaURL(for: DDUpdateChecker.currentVersion))) } label: {
                     DDSettingRow(icon: "arrow.down.circle.fill", tint: .blue, title: "用 LCSign 更新",
-                                 subtitle: "在 LCSign 中导入并签名 ReTik") { link }
+                                 subtitle: "直接唤起 LCSign 导入 ReTik") { link }
                 }
                 .accessibilityIdentifier("retik.lcsign.update")
                 Button { openURL(DDUpdateChecker.repoURL) } label: {
@@ -240,9 +230,6 @@ struct DDAboutScreen: View {
         .navigationBarTitleDisplayMode(.inline)
         .sheet(isPresented: $showNotes) {
             DDReleaseNotesSheet(mode: .whatsNew(DDUpdateChecker.currentVersion))
-        }
-        .sheet(isPresented: $showLCSign) {
-            ReTikSafariView(url: URL(string: "https://www.sign.lc/install")!).ignoresSafeArea()
         }
     }
 

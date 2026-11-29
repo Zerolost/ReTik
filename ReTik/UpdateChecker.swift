@@ -9,7 +9,8 @@ import UIKit
 struct DDUpdate: Equatable {
     let version: String
     let tag: String
-    var pageURL: URL { DDUpdateChecker.updatePage }
+    var ipaURL: URL { DDUpdateChecker.ipaURL(for: version) }
+    var pageURL: URL { DDUpdateChecker.lcSignImportURL(for: ipaURL) }
 }
 
 enum DDUpdateChecker {
@@ -18,6 +19,18 @@ enum DDUpdateChecker {
     static let dismissedKey = "retik_dismissed_update_v1"
 
     static let updatePage = URL(string: "https://www.sign.lc/install")!
+
+    static func ipaURL(for version: String) -> URL {
+        URL(string: "https://github.com/\(repo)/releases/download/v\(version)/ReTik.ipa")!
+    }
+
+    static func lcSignImportURL(for ipa: URL) -> URL {
+        var components = URLComponents()
+        components.scheme = "loadcontroller"
+        components.host = "import"
+        components.queryItems = [URLQueryItem(name: "url", value: ipa.absoluteString), URLQueryItem(name: "name", value: "ReTik.ipa")]
+        return components.url!
+    }
 
     static var repoURL: URL { URL(string: "https://github.com/\(repo)")! }
 
