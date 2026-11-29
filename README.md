@@ -47,7 +47,7 @@ ReTik 的“关于”页和新版本提示提供相同的更新菜单：选择 L
 
 ## 构建
 
-最低运行版本为 iOS 26.0；构建需要 Xcode 27（提供本项目使用的 iOS 27.1 API 的 SDK），与[归档工作流](.github/workflows/ipa.yml)的 `xcode-27` runner 一致。在 macOS 上从仓库根目录执行以下命令，可复现 CI 的设备归档和未签名 IPA 打包流程：
+最低运行版本为 iOS 26.0；构建需要 Xcode 27。在 macOS 上从仓库根目录执行以下命令，可复现 CI 的设备归档和未签名 IPA 打包流程：
 
 ```sh
 set -euo pipefail
@@ -70,19 +70,15 @@ python3 scripts/package_unsigned.py \
   "$BUILD_DIR/unsigned-ipa"
 ```
 
-第一步会准备必须的 VLCKit 二进制（若尚未下载则获取并校验）；最后一步输出未签名设备 IPA 和校验文件。该产物**不能直接安装到设备**，需先由签名工具使用有效证书签名。若要通过 Xcode 直接在自己的设备上运行，需连接设备、在 Xcode 选择有效开发团队及所需配置文件，并使用允许代码签名的 Xcode Run 流程；是否能签名、安装取决于证书、配置文件和设备授权。模拟器构建也不能作为设备 IPA 安装。仓库已包含可直接打开的 `ReTik.xcodeproj`，只有修改 `project.yml` 后才需使用 XcodeGen 重新生成工程。
-
 ## 校验
 
-在有 Swift 工具链的环境中，可执行签名链接回归测试。脚本会用 `swiftc` 单独编译纯 Foundation 的链接构造代码，同时静态检查关于页和更新提示复用同一组操作、IPA fallback，以及 `ReTik.xcodeproj/project.pbxproj` 中新增 Swift 源文件已被 app target 编译、没有悬空 PBX 对象引用：
+在有 Swift 工具链的环境中，可执行签名链接回归测试。
 
 ```sh
 python3 scripts/test_update_signer_links.py
 swiftc -frontend -parse ReTik/UpdateLinks.swift ReTik/UpdateChecker.swift ReTik/DYSettingsScreen.swift ReTik/DDReleaseNotes.swift
 git diff --check
 ```
-
-完整 iOS app 构建仍需 macOS 上的 Xcode 27 和工作流所需的工具；非 macOS 环境没有 `xcodebuild` 时无法在本机完成归档验证。
 
 ## 已知限制
 
