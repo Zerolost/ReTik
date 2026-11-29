@@ -837,6 +837,10 @@ struct PlayerPage: View {
                 return
             }
             resumeAfterBackground()
+            retryInitialPlaybackAfterNetworkGrant()
+        }
+        .onReceive(DYOfflineDownloads.shared.$isOffline.removeDuplicates().dropFirst()) { offline in
+            if !offline { retryInitialPlaybackAfterNetworkGrant() }
         }
         .onReceive(NotificationCenter.default.publisher(for: AVPlayerItem.failedToPlayToEndTimeNotification).receive(on: DispatchQueue.main)) { note in
             guard playbackIsActive, isPlaying,
@@ -1798,6 +1802,19 @@ struct PlayerPage: View {
             startVLC()
         } else {
             avRetried = true
+            rebuild()
+        }
+    }
+
+    private func retryInitialPlaybackAfterNetworkGrant() {
+        guard isActive, canControlPlayback, !userPaused, !firstFrame, vlc == nil, let p = player else { return }
+        guard let status = p.currentItem?.status, status == .failed || status == .unknown else { return }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) {
+            guard isActive, canControlPlayback, !userPaused, !firstFrame, vlc == nil, player === p,
+                  let status = p.currentItem?.status, status == .failed || status == .unknown else { return }
+            let now = seamAudio.currentMediaTime ?? p.currentTime().seconds
+            if now.isFinite, now > 1 { current = now }
+            DYLiveModel.log("DDNET first-frame retry id=\(id.suffix(6))")
             rebuild()
         }
     }

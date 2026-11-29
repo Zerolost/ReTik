@@ -3,7 +3,8 @@ const fs=require('node:fs'),path=require('node:path'),vm=require('node:vm'),asse
 const read=f=>fs.readFileSync(path.join(__dirname,'../ReTik',f),'utf8');
 const extras=read('DouyinExtras.swift'), feed=read('DouyinFeedView.swift');
 const block=(s,n)=>s.match(new RegExp('(?:private )?static let '+n+' = (?:cmap \\+ )?#"""\\n([\\s\\S]*?)\\n\\s*"""#'))[1];
-const cmap=block(extras,'cmap'),publish=block(extras,'publishJS'),request=block(feed,'requestJS');
+const cmap=block(extras,'cmap'),publish=block(extras,'publishJS');
+const request=feed.slice(feed.indexOf('const req ='),feed.indexOf('const base =',feed.indexOf('const req =')));
 let failures=0;
 async function test(n,f){try{await f();console.log('PASS',n);}catch(e){failures++;console.error('FAIL',n,e.message);}}
 async function run(ready){let writes=0;const result=JSON.parse(await vm.runInNewContext('(async()=>{'+cmap+publish+'})()',{
