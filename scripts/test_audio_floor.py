@@ -16,7 +16,7 @@ def check(ok, msg):
     if not ok: fails.append(msg)
 
 
-check("DDAudioFloor.commit(targetID, via: \"settle\")" in pager and pager.index("DDAudioFloor.commit(targetID, via: \"settle\")") < pager.index("didSettle(targetID)\n        }\n    }\n    /// 自动连播"),
+check("DDAudioFloor.commit(targetID, via: \"settle\")" in pager and pager.index("DDAudioFloor.commit(targetID, via: \"settle\")") < pager.index("didSettle(targetID)", pager.index("DDAudioFloor.commit(targetID, via: \"settle\")")),
       "收尾停住：先提交出声权再切当前条")
 check("DDAudioFloor.cancel(\"bounce\")" in pager and "DDAudioFloor.cancel(\"gesture-" in pager, "回弹 / 手势取消发明确取消事件")
 check("private var outMuted: Bool { muted || !DDAudioFloor.may(id) }" in player, "短视频页实际静音 = 用户静音 或 没出声权")

@@ -15,7 +15,7 @@ final class DYChatImageCache {
     static let shared = DYChatImageCache()
     static let scheme = "ddimg"
 
-    private let limit: Int = 300 * 1024 * 1024
+    private let limit: Int = 64 * 1024 * 1024
 
     private let dir: URL
     private let io = DispatchQueue(label: "chat-image-cache", qos: .utility)
@@ -66,14 +66,14 @@ final class DYChatImageCache {
     func cachedData(for raw: String) -> Data? {
         guard let k = Self.key(for: raw) else { return nil }
         let f = file(k)
-        guard let data = try? Data(contentsOf: f), !data.isEmpty else { return nil }
+        guard let data = DYBoundedImageData.cachedData(at: f), !data.isEmpty else { return nil }
 
         try? FileManager.default.setAttributes([.modificationDate: Date()], ofItemAtPath: f.path)
         return data
     }
 
     func store(_ data: Data, for raw: String) {
-        guard let k = Self.key(for: raw), data.count > 512 else { return }
+        guard let k = Self.key(for: raw), data.count > 512, data.count <= DYBoundedImageData.imageLimit else { return }
         let f = file(k)
         io.async { [dir, limit] in
             try? data.write(to: f, options: .atomic)
@@ -113,7 +113,7 @@ final class DYChatImageCache {
 final class DYChatImageSchemeHandler: NSObject, WKURLSchemeHandler {
     private nonisolated(unsafe) static var hits = 0
     private nonisolated(unsafe) static var misses = 0
-    private let queue = DispatchQueue(label: "chat-image-loader", qos: .utility)
+    private var requests: [ObjectIdentifier: Task<Void, Never>] = [:]
 
     func webView(_ webView: WKWebView, start task: WKURLSchemeTask) {
         guard let url = task.request.url,
@@ -135,30 +135,27 @@ final class DYChatImageSchemeHandler: NSObject, WKURLSchemeHandler {
         req.setValue("https://www.douyin.com/", forHTTPHeaderField: "Referer")
         req.setValue("Mozilla/5.0 (iPhone; CPU iPhone OS 26_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Mobile/15E148 Safari/604.1",
                      forHTTPHeaderField: "User-Agent")
-        let key = original
-        let session = URLSession.shared
-        queue.async {
-            let sem = DispatchSemaphore(value: 0)
-            var payload: Data?
-            var code = 404
-            session.dataTask(with: req) { data, resp, _ in
-                if let http = resp as? HTTPURLResponse { code = http.statusCode }
-                payload = data
-                sem.signal()
-            }.resume()
-            sem.wait()
-            DispatchQueue.main.async {
-                guard let data = payload, code == 200, !data.isEmpty else {
-                    task.didFailWithError(URLError(.resourceUnavailable))
-                    return
-                }
-                DYChatImageCache.shared.store(data, for: key)
+        req.timeoutInterval = 20
+        req.cachePolicy = .reloadIgnoringLocalCacheData
+        let id = ObjectIdentifier(task)
+        requests[id]?.cancel()
+        requests[id] = Task { @MainActor [weak self] in
+            guard let self else { return }
+            defer { self.requests[id] = nil }
+            do {
+                let (data, _) = try await DYBoundedImageData.data(for: req)
+                try Task.checkCancellation()
+                DYChatImageCache.shared.store(data, for: original)
                 self.respond(task, url: url, data: data, fromCache: false)
+            } catch {
+                if !Task.isCancelled { task.didFailWithError(error) }
             }
         }
     }
 
-    func webView(_ webView: WKWebView, stop task: WKURLSchemeTask) {}
+    func webView(_ webView: WKWebView, stop task: WKURLSchemeTask) {
+        requests.removeValue(forKey: ObjectIdentifier(task))?.cancel()
+    }
 
     private func respond(_ task: WKURLSchemeTask, url: URL, data: Data, fromCache: Bool) {
         let mime: String

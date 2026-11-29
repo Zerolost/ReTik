@@ -7,7 +7,12 @@ import UIKit
 
 @MainActor
 enum DYFirstFrame {
-    private static let mem = NSCache<NSString, UIImage>()
+    private static let mem: NSCache<NSString, UIImage> = {
+        let cache = NSCache<NSString, UIImage>()
+        cache.countLimit = 24
+        cache.totalCostLimit = 32 * 1024 * 1024
+        return cache
+    }()
     private static var pending: Set<String> = []
 
     private static let queue = DispatchQueue(label: "retik.firstframe", qos: .utility, attributes: .concurrent)
@@ -21,17 +26,19 @@ enum DYFirstFrame {
         for a in window {
             guard a.images.isEmpty, let s = a.play, let remote = URL(string: s) else { continue }
             if cached(a.id) != nil || pending.contains(a.id) { continue }
-            pending.insert(a.id)
-
             let local = DYVideoCache.localURL(a.id)
             if DYStream.enabled, local == nil { continue }
+            pending.insert(a.id)
             let url = local ?? remote
             let id = a.id
             queue.async {
                 let generated = decode(url)
                 DispatchQueue.main.async {
                     pending.remove(id)
-                    if let generated { mem.setObject(generated, forKey: id as NSString) }
+                    if let generated {
+                        let cost = generated.cgImage.map { $0.bytesPerRow * $0.height } ?? 0
+                        mem.setObject(generated, forKey: id as NSString, cost: cost)
+                    }
                 }
             }
         }

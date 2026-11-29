@@ -185,6 +185,32 @@ struct DDSettingRow<Trailing: View>: View {
 }
 
 
+struct DDUpdateActions: View {
+    let ipaURL: URL
+    let label: String
+    let subtitle: String
+    let accessibilityID: String
+    var compact = false
+
+    var body: some View {
+        Menu {
+            Button("在 LCSign 中导入") { DDUpdateChecker.open(.lcSign, ipaURL: ipaURL) }
+            Button("在易能签中导入") { DDUpdateChecker.open(.enSign, ipaURL: ipaURL) }
+            Button("下载 IPA") { DDUpdateChecker.download(ipaURL) }
+        } label: {
+            if compact {
+                Label(label, systemImage: "arrow.down.circle")
+            } else {
+                DDSettingRow(icon: "arrow.down.circle.fill", tint: .blue, title: label, subtitle: subtitle) {
+                    Image(systemName: "chevron.up.chevron.down").font(.caption.weight(.semibold)).foregroundStyle(.tertiary)
+                }
+            }
+        }
+        .accessibilityIdentifier(accessibilityID)
+    }
+}
+
+
 struct DDAboutScreen: View {
     @Environment(\.appTheme) private var theme
     @Environment(\.colorScheme) private var scheme
@@ -212,11 +238,8 @@ struct DDAboutScreen: View {
                     DDSettingRow(icon: "sparkles", tint: .purple, title: "本版更新内容") { link }
                 }
                 .accessibilityIdentifier("douyin.about.notes")
-                Button { openURL(DDUpdateChecker.lcSignImportURL(for: DDUpdateChecker.latestIPAURL)) } label: {
-                    DDSettingRow(icon: "arrow.down.circle.fill", tint: .blue, title: "用 LCSign 更新",
-                                 subtitle: "直接唤起 LCSign 导入 ReTik") { link }
-                }
-                .accessibilityIdentifier("retik.lcsign.update")
+                DDUpdateActions(ipaURL: DDUpdateChecker.latestIPAURL, label: "更新 ReTik",
+                                subtitle: "选择签名 App 或下载 IPA", accessibilityID: "retik.update.actions")
                 Button { openURL(DDUpdateChecker.repoURL) } label: {
                     DDSettingRow(icon: "chevron.left.forwardslash.chevron.right", tint: Color(white: 0.32), title: "ReTik 开源仓库",
                                  subtitle: "GitHub") { link }

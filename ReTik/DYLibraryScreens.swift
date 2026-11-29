@@ -491,6 +491,8 @@ struct DYCollectedMusicScreen: View {
                               hasMore: pager.hasMore) { Task { await pager.more() } }
             }
             .listStyle(.plain)
+            .scrollContentBackground(.hidden)
+            .background(Color.ddBackground)
             .refreshable { await pager.reload() }
             .navigationTitle("收藏的音乐")
             .navigationBarTitleDisplayMode(.inline)

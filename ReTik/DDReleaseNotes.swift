@@ -85,7 +85,6 @@ struct DDReleaseNotesSheet: View {
         @Environment(\.dismiss) private var dismiss
     @State private var text: String?
     @State private var failed = false
-    @Environment(\.openURL) private var openURL
 
     private var version: String {
         switch mode { case .update(let u): u.version; case .whatsNew(let v): v }
@@ -96,7 +95,7 @@ struct DDReleaseNotesSheet: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 10) {
                     if case .update = mode {
-                        Text("新版本 \(version)（当前 \(DDUpdateChecker.currentVersion)）。点击更新会直接打开 LCSign 并导入 ReTik.ipa；若未安装 LCSign，请先安装 LCSign。")
+                        Text("新版本 \(version)（当前 \(DDUpdateChecker.currentVersion)）。选择已安装的签名 App 导入 IPA，或直接下载后手动导入。")
                             .font(.subheadline).foregroundStyle(.secondary)
                             .padding(.bottom, 4)
                     }
@@ -124,7 +123,8 @@ struct DDReleaseNotesSheet: View {
                 }
                 if case .update = mode {
                     ToolbarItem(placement: .confirmationAction) {
-                        Button("在 LCSign 中更新") { openURL(DDUpdateChecker.lcSignImportURL(for: DDUpdateChecker.ipaURL(for: version))) }.accessibilityIdentifier("whatsnew.update")
+                        DDUpdateActions(ipaURL: DDUpdateChecker.ipaURL(for: version), label: "更新", subtitle: "",
+                                        accessibilityID: "whatsnew.update", compact: true)
                     }
                 }
             }

@@ -157,8 +157,8 @@ struct ReTikApp: App {
         DispatchQueue.main.async { DYDebugSeed.applyIfPresent() }
 
 
-        URLCache.shared = URLCache(memoryCapacity: 64 << 20,
-                                   diskCapacity: 512 << 20,
+        URLCache.shared = URLCache(memoryCapacity: 16 << 20,
+                                   diskCapacity: 32 << 20,
                                    diskPath: "dd-url-cache")
 
         DYStorageFiles.cleanLeftoversAtLaunch()

@@ -8,7 +8,9 @@ import ImageIO
 
 final class ImageCache {
     static let shared = ImageCache()
+    static let diskLimit = 96 * 1024 * 1024
     private let cache = NSCache<NSURL, UIImage>()
+    private var trimScheduled = false
 
     private var inflight: [URL: Task<UIImage?, Never>] = [:]
     private let lock = NSLock()
@@ -26,8 +28,8 @@ final class ImageCache {
     }
 
     init() {
-        cache.countLimit = 300
-        cache.totalCostLimit = 200 * 1024 * 1024
+        cache.countLimit = 160
+        cache.totalCostLimit = 64 * 1024 * 1024
         let caches = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
         diskDir = caches.appendingPathComponent("ImageCache", isDirectory: true)
         try? FileManager.default.createDirectory(at: diskDir, withIntermediateDirectories: true)
@@ -49,29 +51,38 @@ final class ImageCache {
 
 
 
-    private func trimDiskCache(limit: Int = 500 * 1024 * 1024) {
+    private func trimDiskCache(limit: Int = ImageCache.diskLimit) {
+        let shouldSchedule = lock.withLock {
+            guard !trimScheduled else { return false }
+            trimScheduled = true
+            return true
+        }
+        guard shouldSchedule else { return }
         let dir = diskDir
-        io.async {
+        io.async { [weak self] in
             let fm = FileManager.default
             let keys: [URLResourceKey] = [.contentModificationDateKey, .fileSizeKey]
-            guard let files = try? fm.contentsOfDirectory(
+            if let files = try? fm.contentsOfDirectory(
                 at: dir, includingPropertiesForKeys: keys, options: .skipsHiddenFiles
-            ) else { return }
-            var rows: [(url: URL, size: Int, date: Date)] = []
-            var total = 0
-            for f in files {
-                guard let v = try? f.resourceValues(forKeys: Set(keys)),
-                      let size = v.fileSize else { continue }
-                rows.append((f, size, v.contentModificationDate ?? .distantPast))
-                total += size
+            ) {
+                var rows: [(url: URL, size: Int, date: Date)] = []
+                var total = 0
+                for f in files {
+                    guard let v = try? f.resourceValues(forKeys: Set(keys)),
+                          let size = v.fileSize else { continue }
+                    rows.append((f, size, v.contentModificationDate ?? .distantPast))
+                    total += size
+                }
+                if total > limit {
+                    let target = limit * 4 / 5
+                    for row in rows.sorted(by: { $0.date < $1.date }) {
+                        if total <= target { break }
+                        try? fm.removeItem(at: row.url)
+                        total -= row.size
+                    }
+                }
             }
-            guard total > limit else { return }
-            let target = limit * 4 / 5
-            for row in rows.sorted(by: { $0.date < $1.date }) {
-                if total <= target { break }
-                try? fm.removeItem(at: row.url)
-                total -= row.size
-            }
+            self?.lock.withLock { self?.trimScheduled = false }
         }
     }
 
@@ -86,7 +97,7 @@ final class ImageCache {
 
     func diskCachedAsync(_ url: URL) async -> UIImage? {
         let path = diskPath(url)
-        guard let data = try? Data(contentsOf: path) else { return nil }
+        guard let data = DYBoundedImageData.cachedData(at: path) else { return nil }
         guard let img = UIImage(data: data) else { return nil }
         let cost = img.cgImage.map { $0.bytesPerRow * $0.height } ?? 0
         cache.setObject(img, forKey: url as NSURL, cost: cost)
@@ -95,7 +106,7 @@ final class ImageCache {
 
 
     func diskData(_ url: URL) -> Data? {
-        try? Data(contentsOf: diskPath(url))
+        DYBoundedImageData.cachedData(at: diskPath(url))
     }
 
     func storeMemory(_ img: UIImage, for key: URL, cost: Int) {
@@ -137,9 +148,10 @@ final class ImageCache {
                 if let disk = await self.diskCachedAsync(url) { return disk }
                 let data: Data
                 var req = URLRequest(url: url)
-                req.cachePolicy = .returnCacheDataElseLoad
+                req.cachePolicy = .reloadIgnoringLocalCacheData
+                req.timeoutInterval = 20
                 let resp: URLResponse
-                (data, resp) = try await URLSession.shared.data(for: req)
+                (data, resp) = try await DYBoundedImageData.data(for: req)
                 let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
                 guard let img = UIImage(data: data) else {
 
@@ -148,7 +160,13 @@ final class ImageCache {
                 }
 
                 let path = self.diskPath(url)
-                self.io.async { try? data.write(to: path, options: .atomic) }
+                await withCheckedContinuation { continuation in
+                    self.io.async {
+                        try? data.write(to: path, options: .atomic)
+                        continuation.resume()
+                    }
+                }
+                self.trimDiskCache()
                 return img
             } catch {
                 DYLiveModel.log("DDIMG error host=\(url.host ?? "") \((error as NSError).code)")
@@ -362,5 +380,99 @@ struct ProgressiveImage<Content: View, Placeholder: View>: View {
                 isFull = true
             }
         }
+    }
+}
+
+final class DYBoundedImageData: NSObject, URLSessionDataDelegate, @unchecked Sendable {
+    static let imageLimit = 16 * 1024 * 1024
+
+    static func cachedData(at url: URL, maxBytes: Int = imageLimit) -> Data? {
+        guard maxBytes > 0, maxBytes < Int.max,
+              let handle = try? FileHandle(forReadingFrom: url) else { return nil }
+        defer { try? handle.close() }
+        guard let data = try? handle.read(upToCount: maxBytes + 1), data.count <= maxBytes else { return nil }
+        return data
+    }
+
+    private let lock = NSLock()
+    private var budget: DYResponseBodyBudget
+    private var payload = Data()
+    private var response: URLResponse?
+    private var task: URLSessionDataTask?
+    private var continuation: CheckedContinuation<(Data, URLResponse), Error>?
+    private var finished = false
+
+    private init(maxBytes: Int) throws {
+        budget = try DYResponseBodyBudget(maximum: Int64(maxBytes))
+        super.init()
+    }
+
+    static func data(for request: URLRequest, maxBytes: Int = imageLimit, session: URLSession = .shared) async throws -> (Data, URLResponse) {
+        let loader = try DYBoundedImageData(maxBytes: maxBytes)
+        return try await withTaskCancellationHandler {
+            try Task.checkCancellation()
+            return try await withCheckedThrowingContinuation { k in loader.start(request, session: session, continuation: k) }
+        } onCancel: { loader.cancel() }
+    }
+
+    private func start(_ request: URLRequest, session: URLSession, continuation k: CheckedContinuation<(Data, URLResponse), Error>) {
+        lock.lock()
+        guard !finished else { lock.unlock(); k.resume(throwing: CancellationError()); return }
+        continuation = k
+        let t = session.dataTask(with: request)
+        t.delegate = self
+        task = t
+        lock.unlock()
+        t.resume()
+    }
+
+    private func finish(_ result: Result<(Data, URLResponse), Error>) {
+        lock.lock()
+        guard !finished else { lock.unlock(); return }
+        finished = true
+        let k = continuation; continuation = nil
+        let t = task; task = nil
+        payload = Data(); response = nil
+        lock.unlock()
+        t?.cancel()
+        k?.resume(with: result)
+    }
+
+    private func cancel() { finish(.failure(CancellationError())) }
+
+    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive response: URLResponse,
+                    completionHandler: @escaping (URLSession.ResponseDisposition) -> Void) {
+        guard let http = response as? HTTPURLResponse, http.statusCode == 200 else {
+            finish(.failure(URLError(.badServerResponse))); completionHandler(.cancel); return
+        }
+        lock.lock()
+        guard !finished else { lock.unlock(); completionHandler(.cancel); return }
+        guard response.expectedContentLength <= budget.maximum else {
+            lock.unlock(); finish(.failure(URLError(.dataLengthExceedsMaximum)))
+            completionHandler(.cancel); return
+        }
+        self.response = response
+        lock.unlock()
+        completionHandler(.allow)
+    }
+
+    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
+        lock.lock()
+        guard !finished else { lock.unlock(); dataTask.cancel(); return }
+        do { try budget.accept(data.count) } catch {
+            lock.unlock(); finish(.failure(error)); return
+        }
+        payload.append(data)
+        lock.unlock()
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+        if let error { finish(.failure(error)); return }
+        lock.lock()
+        let result: Result<(Data, URLResponse), Error>
+        if let response, !payload.isEmpty { result = .success((payload, response)) }
+        else { result = .failure(URLError(.badServerResponse)) }
+        lock.unlock()
+        finish(result)
     }
 }

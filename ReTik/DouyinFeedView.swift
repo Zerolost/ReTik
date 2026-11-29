@@ -1333,13 +1333,29 @@ final class DYPreloader {
 
     static let maxPlayers = 3
     static var ahead: Int {
-        min(maxPlayers, DYNetPolicy.current.preload)
+        DYPlaybackWarmPolicy.warmPlayerLimit(configuredAhead: DYNetPolicy.current.preload,
+                                            maximumTotalPlayers: maxPlayers)
     }
 
 
 
 
-    static let prerollAhead = 1
+    private var nextID: String?
+    private var prerolledID: String?
+
+    private func applyBudget(_ item: AVPlayerItem, id: String) {
+        let seconds = DYPlaybackWarmPolicy.forwardBufferSeconds(isImmediateNext: id == nextID)
+        if item.preferredForwardBufferDuration != seconds { item.preferredForwardBufferDuration = seconds }
+    }
+
+    private func ready(_ id: String, player: AVPlayer) {
+        guard players[id] === player, player.currentItem?.status == .readyToPlay else { return }
+        DYReadiness.mark(id)
+        guard nextID == id, prerolledID != id, player.status == .readyToPlay, player.rate == 0 else { return }
+        prerolledID = id
+        player.preroll(atRate: 1) { _ in }
+    }
+
     private var players: [String: AVPlayer] = [:]
     private var handedOut: Set<String> = []
     private var obs: [String: NSKeyValueObservation] = [:]
@@ -1357,12 +1373,50 @@ final class DYPreloader {
         let th = ProcessInfo.processInfo.thermalState
         let ahead = th == .critical ? 1 : (th == .serious ? min(2, Self.ahead) : Self.ahead)
         let lo = index + 1, hi = min(items.count - 1, index + ahead)
-        let window = lo <= hi ? Array(items[lo...hi]) : []
+        let candidates = lo <= hi ? Array(items[lo...hi]) : []
+        let immediateID = items.indices.contains(index + 1) ? items[index + 1].id : nil
+        var remoteWarmPlayers = 0
+        var window: [DYAweme] = []
+        for candidate in candidates {
+            guard candidate.images.isEmpty, let play = candidate.play, URL(string: play) != nil else {
+                if let cover = candidate.images.first.flatMap(URL.init(string:)) { Task { _ = await ImageCache.shared.load(cover) } }
+                DYReadiness.mark(candidate.id)
+                continue
+            }
+            let local = DYVideoCache.localURL(candidate.id)
+            if localOnly && local == nil {
+                DYReadiness.mark(candidate.id)
+                continue
+            }
+            if local == nil {
+                guard DYPlaybackWarmPolicy.shouldWarmRemote(isImmediateNext: candidate.id == immediateID,
+                                                             remoteWarmPlayers: remoteWarmPlayers) else {
+                    DYReadiness.clear(candidate.id)
+                    continue
+                }
+                remoteWarmPlayers += 1
+            }
+            window.append(candidate)
+        }
         let ids = Set(window.map(\.id))
         self.window = Dictionary(window.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
         last = (items, index, localOnly)
 
-        for (id, p) in players where !ids.contains(id) { release(id, p) }
+        if nextID != immediateID {
+            if let prerolledID { players[prerolledID]?.cancelPendingPrerolls() }
+            prerolledID = nil
+            nextID = immediateID
+        }
+        for (id, p) in players {
+            guard id == items[index].id || ids.contains(id), let item = p.currentItem,
+                  !localOnly || (item.asset as? AVURLAsset)?.url.isFileURL == true else {
+                release(id, p)
+                continue
+            }
+            if id == items[index].id { item.preferredForwardBufferDuration = 0 }
+            else { applyBudget(item, id: id); ready(id, player: p) }
+        }
+        retried.formIntersection(ids)
         let near = Set(items[max(0, index - 1)...min(items.count - 1, index + 1)].map(\.id))
         handedOut = handedOut.filter { near.contains($0) || ids.contains($0) }
         for a in window where players[a.id] == nil && !handedOut.contains(a.id) {
@@ -1382,7 +1436,7 @@ final class DYPreloader {
             let item = AVPlayerItem(asset: asset)
 
 
-            item.preferredForwardBufferDuration = index + 1 < items.count && a.id == items[index + 1].id ? 0 : 15
+            applyBudget(item, id: a.id)
             let p = AVPlayer(playerItem: item)
             p.isMuted = true
             p.automaticallyWaitsToMinimizeStalling = true
@@ -1390,8 +1444,7 @@ final class DYPreloader {
             DDAudioPreloadPool.shared.prewarm(id: a.id, asset: asset, item: item)
 
 
-            let nearIndex = window.firstIndex(where: { $0.id == a.id }) ?? 0
-            obs[a.id] = item.observe(\.status, options: [.new]) { [weak self, weak p] it, _ in
+            obs[a.id] = item.observe(\.status, options: [.initial, .new]) { [weak self, weak p] it, _ in
                 if it.status == .failed {
 
                     let e = it.error as NSError?
@@ -1408,10 +1461,8 @@ final class DYPreloader {
                     return
                 }
                 guard it.status == .readyToPlay else { return }
-                DYReadiness.mark(a.id)
-
-                if nearIndex < Self.prerollAhead {
-                    DispatchQueue.main.async { p?.preroll(atRate: 1) { _ in } }
+                DispatchQueue.main.async { [weak self, weak p] in
+                    if let p { self?.ready(a.id, player: p) }
                 }
             }
             if let c = a.cover.flatMap(URL.init(string:)) { Task { _ = await ImageCache.shared.load(c) } }
@@ -1419,13 +1470,15 @@ final class DYPreloader {
     }
 
 
-    func take(_ id: String) -> AVPlayer? {
+    func take(_ id: String, forActivePlayback: Bool) -> AVPlayer? {
         guard let p = players[id] else { return nil }
 
         if p.currentItem?.status == .failed { return nil }
         players.removeValue(forKey: id)
         obs.removeValue(forKey: id)?.invalidate()
         handedOut.insert(id)
+        p.cancelPendingPrerolls()
+        if forActivePlayback { p.currentItem?.preferredForwardBufferDuration = DYPlaybackWarmPolicy.currentPlaybackForwardBufferSeconds }
         return p
     }
 
@@ -1491,7 +1544,7 @@ final class DYPreloader {
         release(a.id, old)
 
         let item = AVPlayerItem(asset: DYMedia.asset(remote))
-        item.preferredForwardBufferDuration = 15
+        item.preferredForwardBufferDuration = DYPlaybackWarmPolicy.distantForwardBufferSeconds
         let p = AVPlayer(playerItem: item)
         p.isMuted = true
         p.automaticallyWaitsToMinimizeStalling = true
@@ -1504,8 +1557,9 @@ final class DYPreloader {
                 return
             }
             guard it.status == .readyToPlay else { return }
-            DYReadiness.mark(a.id)
-            DispatchQueue.main.async { p?.preroll(atRate: 1) { _ in } }
+            DispatchQueue.main.async { [weak self, weak p] in
+                if let p { self?.ready(a.id, player: p) }
+            }
         }
         DYLiveModel.log("DDPRELOADRETRY \(a.id.suffix(6)) wasLocal=\(wasLocal) → 在线")
     }
@@ -4164,7 +4218,7 @@ struct DYUpstreamVideoPage: View {
                 PlayerPage.external(id: item.id, title: item.desc, url: url, durationSec: item.duration,
                                     isActive: isCurrent && !shareCoversOfflineVideo, topInset: insets.top, bottomInset: insets.bottom,
                                     resumePosition: resume, compactChrome: true,
-                                    preparedPlayer: usesOfflineFile ? nil : { preloader.take(item.id) },
+                                    preparedPlayer: usesOfflineFile ? nil : { active in preloader.take(item.id, forActivePlayback: active) },
                                     returnPlayer: usesOfflineFile ? nil : { preloader.giveBack(item.id, $0) },
                                     onEnded: autoNext ? onEnded : nil,
                                     onDoubleTap: {
@@ -4679,7 +4733,7 @@ struct DYClassicVideoPage: View {
                 PlayerPage.external(id: item.id, title: item.desc, url: url, durationSec: item.duration,
                                     isActive: isCurrent, topInset: insets.top, bottomInset: mediaBottomInset,
                                     resumePosition: resume, compactChrome: true,
-                                    preparedPlayer: usesOfflineFile ? nil : { preloader.take(item.id) },
+                                    preparedPlayer: usesOfflineFile ? nil : { active in preloader.take(item.id, forActivePlayback: active) },
                                     returnPlayer: usesOfflineFile ? nil : { preloader.giveBack(item.id, $0) },
                                     onEnded: autoNext ? onEnded : nil,
                                     onDoubleTap: {

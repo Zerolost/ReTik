@@ -7,6 +7,9 @@ struct DYConversationCell: View {
     var relation: DYRelationLabel? = nil
 
     var followsMe = false
+    var transitionNamespace: Namespace.ID? = nil
+    var transitionID: String? = nil
+    var transitionIsSource = true
     @Environment(\.appTheme) private var theme
     @Environment(\.colorScheme) private var scheme
 
@@ -58,6 +61,7 @@ struct DYConversationCell: View {
                 .foregroundStyle(.secondary)
         }
         .frame(width: 48, height: 48).clipShape(.circle)
+        .modifier(DYConversationAvatarTransition(namespace: transitionNamespace, id: transitionID, isSource: transitionIsSource))
         .overlay(alignment: .bottomTrailing) {
             if followsMe { DYFollowingHeart().offset(x: 3, y: 3) }
         }
@@ -74,6 +78,21 @@ struct DYConversationCell: View {
 }
 
 
+
+private struct DYConversationAvatarTransition: ViewModifier {
+    let namespace: Namespace.ID?
+    let id: String?
+    let isSource: Bool
+
+    @ViewBuilder
+    func body(content: Content) -> some View {
+        if let namespace, let id {
+            content.matchedGeometryEffect(id: id, in: namespace, properties: .frame, anchor: .center, isSource: isSource)
+        } else {
+            content
+        }
+    }
+}
 
 enum DYRelationLabel: Equatable {
 

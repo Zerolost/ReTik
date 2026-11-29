@@ -3,6 +3,36 @@ import SwiftUI
 import AVFoundation
 import MediaPlayer
 
+enum DYPlaybackWarmPolicy {
+    static let immediateNextForwardBufferSeconds: TimeInterval = 2
+    static let currentPlaybackForwardBufferSeconds: TimeInterval = 0
+    static let streamPlayheadReportInterval: TimeInterval = 1
+    static let maximumRemoteWarmPlayers = 1
+
+    static func warmPlayerLimit(configuredAhead: Int, maximumTotalPlayers: Int) -> Int {
+        max(0, min(max(0, configuredAhead), max(0, maximumTotalPlayers - 1)))
+    }
+
+    static func shouldWarmRemote(isImmediateNext: Bool, remoteWarmPlayers: Int,
+                                 maximumRemoteWarmPlayers: Int = maximumRemoteWarmPlayers) -> Bool {
+        isImmediateNext && remoteWarmPlayers < max(0, maximumRemoteWarmPlayers)
+    }
+
+    static func forwardBufferSeconds(isImmediateNext: Bool) -> TimeInterval {
+        isImmediateNext ? immediateNextForwardBufferSeconds : 0
+    }
+
+    static func shouldReportPlayhead(seconds: Double, lastReported: Double?, force: Bool = false,
+                                     minimumInterval: TimeInterval = streamPlayheadReportInterval) -> Bool {
+        guard seconds.isFinite, seconds >= 0 else { return false }
+        guard !force, let lastReported, lastReported.isFinite else { return true }
+        return seconds < lastReported || seconds - lastReported >= max(0, minimumInterval)
+    }
+
+    static func shouldReportWaiting(_ waiting: Bool, lastReported: Bool?) -> Bool {
+        lastReported != waiting
+    }
+}
 
 enum DDPlaybackPauseReason: Equatable {
     case inactive
@@ -222,7 +252,7 @@ extension PlayerPage {
     static func external(id: String, title: String, url: URL, durationSec: Double, isActive: Bool,
                          topInset: CGFloat, bottomInset: CGFloat, resumePosition: Double?,
                          compactChrome: Bool,
-                         preparedPlayer: (() -> AVPlayer?)? = nil,
+                         preparedPlayer: ((Bool) -> AVPlayer?)? = nil,
                          returnPlayer: ((AVPlayer) -> Bool)? = nil,
                          onEnded: (() -> Void)?, onDoubleTap: (() -> Void)?,
                          onSavePosition: @escaping (Double) -> Void, onClose: @escaping () -> Void,
@@ -404,7 +434,7 @@ struct PlayerPage: View {
     let isActive: Bool
     let bottomInset: CGFloat
     let resumePosition: Double?
-    let preparedPlayer: (() -> AVPlayer?)?
+    let preparedPlayer: ((Bool) -> AVPlayer?)?
 
     var returnPlayer: ((AVPlayer) -> Bool)? = nil
     let onEnded: (() -> Void)?
@@ -513,6 +543,11 @@ struct PlayerPage: View {
     }
     @State private var dmClockStore = DYDanmakuClockStore()
     @State private var timeToken: Any?
+    @State private var observedPlayer: AVPlayer?
+    @State private var observedItem: AVPlayerItem?
+    @State private var currentItemObserver: NSKeyValueObservation?
+    @State private var itemStatusObserver: NSKeyValueObservation?
+    @State private var streamPlayheadVideoID: String?
     @State private var stallGuard: NSKeyValueObservation?
 
     @State private var stallReasonGuard: NSKeyValueObservation?
@@ -522,6 +557,7 @@ struct PlayerPage: View {
     @State private var vlc: VLCPlayerController?
     @State private var vlcURL: URL?
     @State private var playbackIsActive = false
+    @State private var lastReportedStreamPlayhead: Double?
     @State private var vlcDeadline: Task<Void, Never>?
     @State private var savedPlaybackStarted = false
     @State private var savedPlaybackCompleted = false
@@ -760,7 +796,7 @@ struct PlayerPage: View {
             if player == nil, vlc == nil {
 
                 if isActive { DYSwipeProbe.mark("setup-active(\(id.suffix(4)))"); setup() }
-                else if let pre = preparedPlayer?() {
+                else if let pre = preparedPlayer?(isActive) {
 
 
                     setup(prepared: pre)
@@ -913,6 +949,7 @@ struct PlayerPage: View {
         }
         .onChange(of: isActive) { _, active in
             playbackIsActive = active
+            if active { player?.currentItem?.preferredForwardBufferDuration = DYPlaybackWarmPolicy.currentPlaybackForwardBufferSeconds }
             if active { syncTouchpad() } else { releaseTouchpad() }
             if !active { DDNowPlaying.release(playbackID, whilePlaying: false); handoffPosition = nil }
             if active { DYStreamStore.shared.activate(id, at: initialResumePosition ?? 0) }
@@ -1324,8 +1361,7 @@ struct PlayerPage: View {
                 self.nextOpacity = 1
 
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.18) {
-                    if let t = self.timeToken { old.removeTimeObserver(t); self.timeToken = nil }
-                    if let o = self.endObserver { NotificationCenter.default.removeObserver(o); self.endObserver = nil }
+                    self.detachObservers(from: old)
                     self.player = np
                     self.nextOpacity = 0
                     self.nextPlayer = nil
@@ -1357,6 +1393,7 @@ struct PlayerPage: View {
     }
 
     private func setup(prepared: AVPlayer? = nil) {
+        resetPlayheadTracking(forceReport: false)
         let localURL = offlineContext?.localOnly == true ? offlineContext?.localURL() : nil
         if offlineContext?.localOnly == true, localURL == nil {
             if playbackIsActive { offlineContext?.onFailure() }
@@ -1369,8 +1406,9 @@ struct PlayerPage: View {
         }
         #endif
         if isActive { DYStreamStore.shared.activate(id, at: initialResumePosition ?? 0) }
-        let candidate = prepared ?? preparedPlayer?()
+        let candidate = prepared ?? preparedPlayer?(isActive)
         let pre = localURL == nil || (candidate?.currentItem?.asset as? AVURLAsset)?.url == localURL ? candidate : nil
+        if isActive { pre?.currentItem?.preferredForwardBufferDuration = DYPlaybackWarmPolicy.currentPlaybackForwardBufferSeconds }
         DYLiveModel.log("DDSETUP \(id.suffix(6)) active=\(isActive) pre=\(pre != nil) status=\(pre?.currentItem?.status.rawValue ?? -1) buf=\(String(format: "%.1f", pre.map { DYPlaybackTelemetry.bufferedAhead($0) } ?? 0))s")
         #if DEBUG
         let preReady = pre?.currentItem?.status == .readyToPlay
@@ -1601,10 +1639,59 @@ struct PlayerPage: View {
         hdPlayer = nil; hdVisible = false
     }
 
-    private func detachObservers() {
-        if let t = timeToken { player?.removeTimeObserver(t); timeToken = nil }
-        if let o = endObserver { NotificationCenter.default.removeObserver(o); endObserver = nil }
+    private func setupItemObservers(for item: AVPlayerItem?, player p: AVPlayer) {
+        primeGeneration = UUID()
+        primeObs?.invalidate(); primeObs = nil
+        itemStatusObserver?.invalidate(); itemStatusObserver = nil
+        if let endObserver { NotificationCenter.default.removeObserver(endObserver); self.endObserver = nil }
+        observedItem = item
+        guard let item else { return }
+        let videoID = id
+        itemStatusObserver = item.observe(\.status, options: [.initial, .new]) { [weak p, weak item] observed, _ in
+            guard observed.status == .readyToPlay else { return }
+            DispatchQueue.main.async {
+                guard let p, let item, player === p, p.currentItem === item, self.id == videoID else { return }
+                if !isActive { DYReadiness.mark(videoID) }
+            }
+        }
+        endObserver = NotificationCenter.default.addObserver(forName: AVPlayerItem.didPlayToEndTimeNotification,
+                                                              object: item, queue: .main) { [weak p, weak item] _ in
+            MainActor.assumeIsolated {
+                guard let p, let item, p.currentItem === item, player === p,
+                      self.id == videoID, canControlPlayback, isPlaying else { return }
+                DYLiveModel.log("DDEND id=\(videoID.suffix(4)) autoNext=\(onEnded != nil) active=\(playbackIsActive)")
+                if offlineContext?.localOnly != true, continueFromRemote(p) { return }
+                noteSavedPlayback(completed: true)
+                if completeOfflinePlayback() { return }
+                if let onEnded { onEnded() }
+                else {
+                    p.seek(to: .zero, toleranceBefore: .zero, toleranceAfter: .zero) { _ in
+                        DispatchQueue.main.async {
+                            guard canControlPlayback, isPlaying, player === p, p.currentItem === item else { return }
+                            if seamAudio.isEngaged { seamAudio.loopToZero(rate: playRate, muted: outMuted) }
+                            else if isPlaying { p.rate = playRate }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private func detachObservers(from expected: AVPlayer? = nil) {
+        if let expected {
+            guard let observedPlayer, observedPlayer === expected else { return }
+        }
         stallGuard?.invalidate(); stallGuard = nil; stallReasonGuard?.invalidate(); stallReasonGuard = nil
+        currentItemObserver?.invalidate(); currentItemObserver = nil
+        itemStatusObserver?.invalidate(); itemStatusObserver = nil
+        if let t = timeToken {
+            observedPlayer?.removeTimeObserver(t)
+            timeToken = nil
+        }
+        if let o = endObserver { NotificationCenter.default.removeObserver(o); endObserver = nil }
+        observedItem = nil
+        observedPlayer = nil
+        primeObs?.invalidate(); primeObs = nil
     }
 
 
@@ -1654,18 +1741,26 @@ struct PlayerPage: View {
 
 
     @State private var primeObs: NSKeyValueObservation?
+    @State private var primeGeneration = UUID()
     private func primeFirstFrame(_ p: AVPlayer) {
+        primeObs?.invalidate()
+        primeObs = nil
+        let generation = UUID()
+        primeGeneration = generation
         guard let it = p.currentItem else { return }
+        let videoID = id
         let start = offlineContext?.inLibrary != true
             ? initialResumePosition.map { CMTime(seconds: $0, preferredTimescale: 600) } ?? .zero
             : .zero
         func prime() {
-            guard player === p, !isActive, p.rate == 0 else { return }
+            guard player === p, p.currentItem === it, self.id == videoID,
+                  !isActive, p.rate == 0 else { return }
 
 
             let preroll = {
                 DispatchQueue.main.async {
-                    guard player === p, !isActive, p.rate == 0, p.status == .readyToPlay else { return }
+                    guard player === p, p.currentItem === it, self.id == videoID, !isActive, p.rate == 0,
+                          p.status == .readyToPlay else { return }
                     p.preroll(atRate: 1) { _ in }
                 }
             }
@@ -1677,11 +1772,17 @@ struct PlayerPage: View {
         }
 
 
-        func markReady() { DYReadiness.mark(id) }
+        func markReady() {
+            guard primeGeneration == generation, self.id == videoID, p.currentItem === it, !isActive else { return }
+            DYReadiness.mark(videoID)
+        }
         if it.status == .readyToPlay { markReady(); prime(); return }
         primeObs = it.observe(\.status, options: [.new]) { item, _ in
             guard item.status == .readyToPlay else { return }
-            DispatchQueue.main.async { primeObs?.invalidate(); primeObs = nil; markReady(); prime() }
+            DispatchQueue.main.async {
+                guard primeGeneration == generation, primeObs != nil else { return }
+                primeObs?.invalidate(); primeObs = nil; markReady(); prime()
+            }
         }
     }
 
@@ -2157,8 +2258,47 @@ struct PlayerPage: View {
         Task { await DYOfflineDownloads.shared.recordPlayback(of: id, completed: completed) }
     }
 
+    private func resetPlayheadTracking(forceReport: Bool) {
+        lastReportedStreamPlayhead = nil
+        lastTick = 0
+        streamPlayheadVideoID = id
+        if forceReport, playbackIsActive {
+            DYStreamStore.shared.setPlayhead(id, player?.currentTime().seconds ?? current)
+        }
+    }
+
+    private func reportStreamPlayhead(_ seconds: Double, force: Bool = false) {
+        if streamPlayheadVideoID != id {
+            streamPlayheadVideoID = id
+            lastReportedStreamPlayhead = nil
+            lastTick = 0
+        }
+        guard playbackIsActive,
+              DYPlaybackWarmPolicy.shouldReportPlayhead(seconds: seconds, lastReported: lastReportedStreamPlayhead,
+                                                        force: force) else { return }
+        lastReportedStreamPlayhead = seconds
+        DYStreamStore.shared.setPlayhead(id, seconds)
+    }
+
     private func attachObservers(_ p: AVPlayer) {
+        detachObservers()
+        observedPlayer = p
+        resetPlayheadTracking(forceReport: false)
         watchStalls(p)
+        setupItemObservers(for: p.currentItem, player: p)
+        currentItemObserver = p.observe(\.currentItem, options: [.new]) { [weak p] observedPlayer, _ in
+            guard let p else { return }
+            DispatchQueue.main.async {
+                guard self.observedPlayer === p, player === p else { return }
+                let item = observedPlayer.currentItem
+                guard item !== self.observedItem else { return }
+                self.resetPlayheadTracking(forceReport: false)
+                if self.playbackIsActive, let position = p.currentTime().seconds as Double?, position.isFinite {
+                    self.reportStreamPlayhead(position, force: true)
+                }
+                self.setupItemObservers(for: item, player: p)
+            }
+        }
         timeToken = p.addPeriodicTimeObserver(forInterval: CMTime(seconds: 0.25, preferredTimescale: 600), queue: .main) { t in
             MainActor.assumeIsolated {
                 let pos = seamAudio.currentMediaTime ?? t.seconds
@@ -2181,10 +2321,10 @@ struct PlayerPage: View {
                 }
 
 
+                guard observedPlayer === p, player === p, p.currentItem === observedItem else { return }
                 if playbackIsActive {
                     DDNowPlaying.note(id, pos, owner: playbackID)
-                    let now = p.currentTime().seconds
-                    if now.isFinite { DYStreamStore.shared.setPlayhead(id, now) }
+                    reportStreamPlayhead(p.currentTime().seconds)
                 }
                 dmClockStore.sync(pos, playing: isPlaying && p.rate > 0 && !seeking, rate: Double(playRate))
                 refreshNowPlaying(pos)
@@ -2214,40 +2354,13 @@ struct PlayerPage: View {
                 }
             }
         }
-        endObserver = NotificationCenter.default.addObserver(forName: AVPlayerItem.didPlayToEndTimeNotification,
-                                                             object: p.currentItem, queue: .main) { _ in
-            MainActor.assumeIsolated {
-                guard canControlPlayback, isPlaying, player === p else { return }
-                DYLiveModel.log("DDEND id=\(id.suffix(4)) autoNext=\(onEnded != nil) active=\(playbackIsActive)")
-                if offlineContext?.localOnly != true, continueFromRemote(p) { return }
-                noteSavedPlayback(completed: true)
-                if completeOfflinePlayback() { return }
-                if let onEnded {
-                    onEnded()
-                } else {
-
-                    p.seek(to: .zero, toleranceBefore: .zero, toleranceAfter: .zero) { _ in
-                        DispatchQueue.main.async {
-                            guard canControlPlayback, isPlaying, player === p else { return }
-                            if seamAudio.isEngaged {
-                                seamAudio.loopToZero(rate: playRate, muted: outMuted)
-                            } else if isPlaying {
-                                p.rate = playRate
-                            }
-                        }
-                    }
-                }
-            }
-        }
     }
 
     private func teardownPlayerOnly() {
         ffWatch.detach()
-        stallGuard?.invalidate(); stallGuard = nil; stallReasonGuard?.invalidate(); stallReasonGuard = nil
+        detachObservers()
         pictureInPicture.invalidate()
         seamAudio.reset()
-        if let t = timeToken { player?.removeTimeObserver(t); timeToken = nil }
-        if let o = endObserver { NotificationCenter.default.removeObserver(o); endObserver = nil }
         player?.pause()
         player?.replaceCurrentItem(with: nil)
         player = nil
@@ -2359,7 +2472,11 @@ struct PlayerPage: View {
         seamAudio.prepareForSeek()
 
 
-        if playbackIsActive { DYStreamStore.shared.setPlayhead(id, pos) }
+        if playbackIsActive {
+            lastReportedStreamPlayhead = nil
+            streamPlayheadVideoID = id
+            reportStreamPlayhead(pos, force: true)
+        }
         seekGen &+= 1
         let gen = seekGen
         let tol = CMTime(seconds: 0.5, preferredTimescale: 600)
@@ -2398,6 +2515,7 @@ struct PlayerPage: View {
     }
 
     private func teardown() {
+        primeGeneration = UUID()
         primeObs?.invalidate(); primeObs = nil
         stallGuard?.invalidate(); stallGuard = nil; stallReasonGuard?.invalidate(); stallReasonGuard = nil
         pictureInPicture.invalidate()
@@ -2417,8 +2535,7 @@ struct PlayerPage: View {
         }
         if let p = player { savePosition(seamAudio.currentMediaTime ?? p.currentTime().seconds) }
         seamAudio.reset()
-        if let t = timeToken { player?.removeTimeObserver(t); timeToken = nil }
-        if let o = endObserver { NotificationCenter.default.removeObserver(o); endObserver = nil }
+        detachObservers()
         if let np = nextPlayer { np.pause(); np.replaceCurrentItem(with: nil); nextPlayer = nil }
         player?.pause()
         ffWatch.detach()

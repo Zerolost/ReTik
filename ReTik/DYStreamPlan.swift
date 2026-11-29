@@ -111,6 +111,41 @@ enum DYStreamPlan {
     }
 
 
+    static func contentRange(_ header: String?, requested: Range<Int64>) -> (range: Range<Int64>, total: Int64)? {
+        guard requested.lowerBound >= 0, !requested.isEmpty, let header else { return nil }
+        let fields = header.split(separator: " ", maxSplits: 1, omittingEmptySubsequences: true)
+        guard fields.count == 2, fields[0].lowercased() == "bytes" else { return nil }
+        let values = fields[1].split(separator: "/", maxSplits: 1, omittingEmptySubsequences: false)
+        guard values.count == 2, let total = Int64(values[1]), total > 0 else { return nil }
+        let bounds = values[0].split(separator: "-", maxSplits: 1, omittingEmptySubsequences: false)
+        guard bounds.count == 2,
+              [bounds[0], bounds[1], values[1]].allSatisfy({ !$0.isEmpty && $0.utf8.allSatisfy { $0 >= 48 && $0 <= 57 } }),
+              let lower = Int64(bounds[0]), let inclusiveUpper = Int64(bounds[1]),
+              lower == requested.lowerBound, lower <= inclusiveUpper, inclusiveUpper < total,
+              inclusiveUpper < Int64.max, inclusiveUpper + 1 <= requested.upperBound else { return nil }
+        return (lower..<(inclusiveUpper + 1), total)
+    }
+
+    static func additionalBytes(_ range: Range<Int64>, cached: [Range<Int64>]) -> Int64 {
+        var missing = range.upperBound - range.lowerBound
+        for r in cached {
+            let start = max(range.lowerBound, r.lowerBound)
+            let end = min(range.upperBound, r.upperBound)
+            if end > start { missing -= end - start }
+        }
+        return max(0, missing)
+    }
+
+    static func fitsCache(_ range: Range<Int64>, cached: [Range<Int64>], entryLimit: Int64,
+                          diskBytes: Int64, diskLimit: Int64) -> Bool {
+        guard range.lowerBound >= 0, !range.isEmpty, diskBytes >= 0, diskBytes <= diskLimit else { return false }
+        let have = covered(cached), extra = additionalBytes(range, cached: cached)
+        guard have <= entryLimit, extra <= entryLimit - have else { return false }
+        guard extra <= Int64.max - 8192 else { return false }
+        let growth = extra == 0 ? 0 : extra + 8192
+        return growth <= diskLimit - diskBytes
+    }
+
     static func nextFetch(need: Int64, ranges: [Range<Int64>], total: Int64?, allowed: Int64) -> Range<Int64>? {
         guard let total else { return need == 0 ? 0..<probeBytes : nil }
         var start = need
@@ -135,22 +170,50 @@ enum DYStreamPlan {
     static func mediaStart(total: Int64, read: (Int64, Int) -> Data?) -> Int64? {
         var offset: Int64 = 0
         for _ in 0..<16 {
-            guard offset + 8 <= total, let h = read(offset, 16), h.count >= 8 else { return nil }
+            guard total >= 8, offset <= total - 8, let h = read(offset, Int(min(16, total - offset))), h.count >= 8 else { return nil }
             var size = Int64(h.prefix(4).reduce(UInt64(0)) { $0 << 8 | UInt64($1) })
             let type = String(decoding: h[h.startIndex + 4..<h.startIndex + 8], as: UTF8.self)
             var header: Int64 = 8
             if size == 1 {
                 guard h.count >= 16 else { return nil }
-                size = Int64(h[h.startIndex + 8..<h.startIndex + 16].reduce(UInt64(0)) { $0 << 8 | UInt64($1) })
+                let extended = h[h.startIndex + 8..<h.startIndex + 16].reduce(UInt64(0)) { $0 << 8 | UInt64($1) }
+                guard extended <= UInt64(Int64.max) else { return nil }
+                size = Int64(extended)
                 header = 16
             } else if size == 0 {
                 size = total - offset
             }
-            guard size >= header else { return nil }
-            if type == "moov" { return min(total, offset + size) }
+            guard size >= header, size <= total - offset else { return nil }
+            if type == "moov" { return offset + size }
             if type == "mdat" { return offset + header }
             offset += size
         }
         return nil
+    }
+}
+
+struct DYResponseBodyBudget {
+    let maximum: Int64
+    let expected: Int64?
+    private(set) var received: Int64 = 0
+
+    init(maximum: Int64, expected: Int64? = nil) throws {
+        guard maximum > 0, expected.map({ $0 >= 0 && $0 <= maximum }) ?? true else {
+            throw URLError(.dataLengthExceedsMaximum)
+        }
+        self.maximum = maximum
+        self.expected = expected
+    }
+
+    mutating func accept(_ count: Int) throws {
+        guard count >= 0, Int64(count) <= maximum - received,
+              expected.map({ Int64(count) <= $0 - received }) ?? true else {
+            throw URLError(.dataLengthExceedsMaximum)
+        }
+        received += Int64(count)
+    }
+
+    func finish() throws {
+        guard expected.map({ received == $0 }) ?? true else { throw URLError(.badServerResponse) }
     }
 }

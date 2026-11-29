@@ -13,7 +13,7 @@ def fn(name):
     return p[i:p.index("\n    }\n", i)]
 
 at = fn("attachObservers")
-check(at.lstrip().startswith("private func attachObservers(_ p: AVPlayer) {\n        watchStalls(p)"), "每个播放器一挂观察者就挂常驻防怕卡")
+check("watchStalls(p)" in at and at.index("detachObservers()") < at.index("watchStalls(p)"), "新播放器先清旧监听再挂常驻防怕卡")
 ws = fn("watchStalls")
 check("observe(\\.timeControlStatus" in ws and "Self.isOverCautious(pl)" in ws, "监听进入「怕卡等待」")
 check("observe(\\.reasonForWaitingToPlay" in ws, "等待原因变化也监听（评估速率→怕卡时状态不变，11-27 真机漏踢）")
@@ -26,7 +26,9 @@ for cond, msg in [("player === p", "只管当前这个播放器"), ("playbackIsA
                   ("p.reasonForWaitingToPlay == .toMinimizeStalls || p.reasonForWaitingToPlay == .evaluatingBufferingRate", "真没数据（别的等待原因）不拉")]:
     check(cond in us, msg)
 check("p.playImmediately(atRate: playRate)" in us, "直接按目标速率播")
-check(p.count("stallGuard?.invalidate(); stallGuard = nil; stallReasonGuard?.invalidate(); stallReasonGuard = nil") >= 3, "拆播放器时撤监听（detach / teardownPlayerOnly / teardown）")
+detach = fn("detachObservers")
+check("stallGuard?.invalidate(); stallGuard = nil; stallReasonGuard?.invalidate(); stallReasonGuard = nil" in detach, "统一清理卡顿和 reason KVO")
+check("detachObservers()" in fn("attachObservers") and "detachObservers()" in fn("teardownPlayerOnly") and "detachObservers()" in fn("teardown"), "替换和拆卸路径都调用统一 observer cleanup")
 check('"DDUNSTALL' in us, "写日志（限频）")
 wd = fn("watchdog")
 check("kick-in-place" in wd and wd.index("kick-in-place") < wd.index("retryPlayback()"), "看门狗：数据够只是不肯走 → 原地踢，不重建（重建会重新解析几十 MB 的头）")

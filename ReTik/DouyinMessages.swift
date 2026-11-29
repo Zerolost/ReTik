@@ -581,6 +581,7 @@ struct DYMessagesScreen: View {
     var forwardedShare: DYForwardReceipt? = nil
 
     @State private var navigation = DYMessageNavigation()
+    @Namespace private var conversationAvatarTransition
     @State private var visitedRoutes: Set<DYMsgRoute> = []
     @State private var openingChat: String?
 
@@ -971,6 +972,9 @@ struct DYMessagesScreen: View {
         if navigation.isChat, let row = selectedChat {
             DYChatHeader(row: row,
                          maximumWidth: max(160, min(320, messageSize.width > 0 ? messageSize.width - 120 : 240)),
+                         transitionNamespace: conversationAvatarTransition,
+                         transitionID: "conversation-avatar-\(row.id)",
+                         transitionIsSource: false,
                          onProfile: row.kind == 1 && !(row.sec ?? "").isEmpty
                             ? { chatAuthor = .init(name: row.name, avatar: row.avatar, secUid: row.sec) }
                             : nil)
@@ -1326,7 +1330,7 @@ struct DYMessagesScreen: View {
             }
             ForEach(friendConversations) { row in
                 Button { Task { await openConversation(row) } } label: {
-                    DYConversationCell(row: row, compact: compactSidebar, relation: cache.relationLabel(row), followsMe: cache.followsMe(row))
+                    DYConversationCell(row: row, compact: compactSidebar, relation: cache.relationLabel(row), followsMe: cache.followsMe(row), transitionNamespace: conversationAvatarTransition, transitionID: "conversation-avatar-\(row.id)", transitionIsSource: true)
                 }
                 .buttonStyle(.plain)
                 .accessibilityIdentifier("douyin.conversation.row")
@@ -1531,10 +1535,10 @@ struct DYMessagesScreen: View {
         cache.selectedChat = row
         chatDOMReady = true
         chatPlaceholder = nil
-        navigation.openChat(row.id, from: nil)
+        withAnimation(.snappy(duration: 0.32, extraBounce: 0.12)) { navigation.openChat(row.id, from: nil) }
         composerAttachFailed = nil
         composerAttach = Task { await attachComposer(row) }
-        await nativeChat.open(row.id)
+        Task { await nativeChat.open(row.id, bridge: bridge) }
     }
 
 
@@ -1610,7 +1614,7 @@ struct DYMessagesScreen: View {
         lastOpenUsedSnapshot = chatPlaceholder != nil
         DYLiveModel.log("DDCHAT_SNAP open id=\(row.id.suffix(6)) hit=\(chatPlaceholder != nil)")
         cache.selectedChat = row
-        navigation.openChat(row.id, from: nil)
+        withAnimation(.snappy(duration: 0.32, extraBounce: 0.12)) { navigation.openChat(row.id, from: nil) }
         var result = await DYChatOpener.open(row, web: web)
         if case .notReady = result {
             try? await Task.sleep(for: .milliseconds(1200))
@@ -1659,7 +1663,7 @@ struct DYMessagesScreen: View {
     private func rollbackOpen() {
         chatDOMReady = true
         chatPlaceholder = nil
-        _ = navigation.back()
+        withAnimation(.snappy(duration: 0.32, extraBounce: 0.12)) { _ = navigation.back() }
         cache.selectedChat = nil
         restoreConversationList()
     }
@@ -1817,8 +1821,10 @@ struct DYMessagesScreen: View {
                             photo = DYPhotoViewerTarget(urls: [URL(string: "about:blank")!], start: 0, fallbacks: [d])
                         }
                     },
-                    onProfile: row.kind == 1 && !(row.sec ?? "").isEmpty
-                        ? { chatAuthor = .init(name: row.name, avatar: row.avatar, secUid: row.sec) } : nil)
+                    onProfile: { uid, sec in
+                        let user = DYNativeIM.shared.cachedUser(uid: uid)
+                        chatAuthor = .init(name: user?.name ?? "消息发送者", avatar: user?.avatar, secUid: sec)
+                    })
             }
             if !DYNativeChat.enabled, !chatDOMReady, navigation.isChat {
 
@@ -1971,7 +1977,7 @@ struct DYMessagesScreen: View {
     private var root: some View {
         VStack(spacing: 0) {
             Color.clear
-                .frame(height: messageTopInset + Self.messageToolbarContentClearance)
+                .frame(height: messageTopInset)
                 .accessibilityHidden(true)
             Divider()
             List {

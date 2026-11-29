@@ -48,7 +48,7 @@ struct DYFeedSession: Codable {
 
 actor DYVideoCache {
     static let shared = DYVideoCache()
-    static let defaultCount = 10
+    static let defaultCount = 3
 
     static let maxDuration: Double = 1800
 
@@ -56,13 +56,13 @@ actor DYVideoCache {
 
     static let watchedKeep = 3
 
-    static let sizeCap: Double = 400 * 1024 * 1024
+    static let sizeCap: Double = 96 * 1024 * 1024
 
     static let blockingDuration: Double = 90
 
     static let headPrefetch = 2
     static let assumeBitsPerSecond: Double = 2_500_000
-    static let maxBytes = 2 * 1024 * 1024 * 1024
+    static let maxBytes = 3 * 96 * 1024 * 1024
 
     struct Entry: Codable {
         var aweme: DYAweme

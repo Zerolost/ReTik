@@ -168,8 +168,14 @@ final class DYStreamEntry: @unchecked Sendable {
     func loadMeta() {
         guard let d = try? Data(contentsOf: metaURL), let m = try? JSONDecoder().decode(Meta.self, from: d),
               FileManager.default.fileExists(atPath: dataURL.path) else { return }
-        total = m.total; contentType = m.contentType; mediaStart = m.mediaStart
-        ranges = m.ranges.compactMap { $0.count == 2 && $0[0] < $0[1] ? $0[0]..<$0[1] : nil }
+        guard m.total > 0,
+              let size = (try? FileManager.default.attributesOfItem(atPath: dataURL.path)[.size]) as? NSNumber else { return }
+        total = m.total; contentType = m.contentType
+        mediaStart = m.mediaStart.flatMap { $0 >= 0 && $0 <= m.total ? $0 : nil }
+        ranges = m.ranges.reduce(into: []) { result, r in
+            guard r.count == 2, r[0] >= 0, r[0] < r[1], r[1] <= min(m.total, size.int64Value) else { return }
+            result = DYStreamPlan.insert(r[0]..<r[1], into: result)
+        }
     }
 
     func saveMeta() {
@@ -186,13 +192,14 @@ final class DYStreamEntry: @unchecked Sendable {
         return try? h.read(upToCount: count)
     }
 
-    func write(_ data: Data, at offset: Int64) {
+    func write(_ data: Data, at offset: Int64) throws {
+        guard offset >= 0, !data.isEmpty, Int64(data.count) <= Int64.max - offset else { throw URLError(.badServerResponse) }
         let fm = FileManager.default
         if !fm.fileExists(atPath: dataURL.path) { fm.createFile(atPath: dataURL.path, contents: nil) }
-        guard let h = try? FileHandle(forWritingTo: dataURL) else { return }
+        let h = try FileHandle(forWritingTo: dataURL)
         defer { try? h.close() }
-        try? h.seek(toOffset: UInt64(offset))
-        try? h.write(contentsOf: data)
+        try h.seek(toOffset: UInt64(offset))
+        try h.write(contentsOf: data)
         ranges = DYStreamPlan.insert(offset..<(offset + Int64(data.count)), into: ranges)
         fetched += Int64(data.count)
         if mediaStart == nil, let total {
@@ -228,7 +235,7 @@ final class DYStreamStore: @unchecked Sendable {
         return d
     }()
 
-    static let keep = 30
+    static let keep = 12
 
     private let lock = NSLock()
     private var entries: [String: DYStreamEntry] = [:]
@@ -375,12 +382,52 @@ final class DYStreamStore: @unchecked Sendable {
     }
 
 
-    static let keepBytes: Int64 = 300 * 1024 * 1024
+    static let keepBytes: Int64 = 192 * 1024 * 1024
+    static let entryByteLimit: Int64 = 32 * 1024 * 1024
+
+    private let diskLock = NSLock()
+
+    private func fits(_ range: Range<Int64>, entry e: DYStreamEntry) -> Bool {
+        let fm = FileManager.default
+        guard let files = try? fm.contentsOfDirectory(at: Self.dir, includingPropertiesForKeys: [.fileAllocatedSizeKey, .fileSizeKey]) else { return false }
+        var bytes: Int64 = 0
+        for file in files {
+            guard let values = try? file.resourceValues(forKeys: [.fileAllocatedSizeKey, .fileSizeKey]),
+                  let size = values.fileAllocatedSize ?? values.fileSize, size >= 0,
+                  Int64(size) <= Self.keepBytes - bytes else { return false }
+            bytes += Int64(size)
+        }
+        return DYStreamPlan.fitsCache(range, cached: e.ranges, entryLimit: Self.entryByteLimit,
+                                      diskBytes: bytes, diskLimit: Self.keepBytes)
+    }
+
+    func canCache(_ e: DYStreamEntry, range: Range<Int64>) -> Bool {
+        diskLock.lock(); defer { diskLock.unlock() }
+        lock.lock(); let registered = entries[e.key] === e; lock.unlock()
+        guard registered else { return false }
+        e.lock.lock(); defer { e.lock.unlock() }
+        return fits(range, entry: e)
+    }
+
+    func store(_ data: Data, at offset: Int64, entry e: DYStreamEntry) -> Bool {
+        diskLock.lock(); defer { diskLock.unlock() }
+        lock.lock(); let registered = entries[e.key] === e; lock.unlock()
+        guard registered else { return false }
+        e.lock.lock(); defer { e.lock.unlock() }
+        let range = offset..<(offset + Int64(data.count))
+        guard fits(range, entry: e) else { return false }
+        do {
+            try e.write(data, at: offset)
+            e.saveMeta()
+            return true
+        } catch { return false }
+    }
 
 
 
 
     func trim() {
+        diskLock.lock(); defer { diskLock.unlock() }
         let fm = FileManager.default
         let keys: [URLResourceKey] = [.contentModificationDateKey, .fileAllocatedSizeKey, .fileSizeKey]
         guard let files = try? fm.contentsOfDirectory(at: Self.dir, includingPropertiesForKeys: keys) else { return }
@@ -437,6 +484,7 @@ final class DYStreamStore: @unchecked Sendable {
 
 
     func dropPartial(_ id: String) {
+        diskLock.lock(); defer { diskLock.unlock() }
         lock.lock()
         let parts = entries.values.filter { $0.id == id && !$0.adopted }
         lock.unlock()
@@ -453,6 +501,7 @@ final class DYStreamStore: @unchecked Sendable {
     }
 
     func clearAll() {
+        diskLock.lock(); defer { diskLock.unlock() }
         lock.lock(); entries = [:]; lock.unlock()
         try? FileManager.default.removeItem(at: Self.dir)
         try? FileManager.default.createDirectory(at: Self.dir, withIntermediateDirectories: true)
@@ -547,7 +596,7 @@ final class DYStreamLoader: NSObject, AVAssetResourceLoaderDelegate, @unchecked 
             defer { e.lock.lock(); e.pumping = false; e.lock.unlock() }
             guard let self else { return }
             if DYVideoCache.localURL(e.id) != nil { return }
-            do { try await self.ensureInfo(e) } catch { return }
+            do { try await self.ensureInfo(e, cacheOnly: true) } catch { return }
             while DYStreamStore.shared.isCurrent(e.id), !Task.isCancelled, DYVideoCache.localURL(e.id) == nil {
                 let horizon = DYStreamStore.shared.horizon(e) ?? 0
                 let pos = DYStreamStore.shared.position(e.id) ?? 0
@@ -576,8 +625,9 @@ final class DYStreamLoader: NSObject, AVAssetResourceLoaderDelegate, @unchecked 
                     try? await self.park(seconds: 2)
                     continue
                 }
-                do { try await self.download(e, fetch, sink: nil) } catch {
+                do { try await self.download(e, fetch, cacheOnly: true, sink: nil) } catch {
                     e.lock.lock(); e.inflight.removeAll { $0 == fetch }; e.lock.unlock()
+                    if error is DownloadError { return }
                     if !DYChunkStream.isRevive(error) { try? await Task.sleep(for: .seconds(1)) }
                     continue
                 }
@@ -591,7 +641,7 @@ final class DYStreamLoader: NSObject, AVAssetResourceLoaderDelegate, @unchecked 
     func fillWhole(_ item: DYAweme, remote: URL) async -> Bool {
         let key = DYStreamStore.shared.register(item, remote: remote)
         guard let e = DYStreamStore.shared.entry(key) else { return false }
-        do { try await ensureInfo(e) } catch { return false }
+        do { try await ensureInfo(e, cacheOnly: true) } catch { return false }
         while !Task.isCancelled {
             e.lock.lock()
             guard let total = e.total else { e.lock.unlock(); return false }
@@ -606,7 +656,7 @@ final class DYStreamLoader: NSObject, AVAssetResourceLoaderDelegate, @unchecked 
             e.lock.unlock()
             if busy { try? await Task.sleep(for: .milliseconds(200)); continue }
             defer { e.lock.lock(); e.inflight.removeAll { $0 == fetch }; e.lock.unlock() }
-            do { try await download(e, fetch, sink: nil) } catch { return false }
+            do { try await download(e, fetch, cacheOnly: true, sink: nil) } catch { return false }
         }
         return false
     }
@@ -616,7 +666,7 @@ final class DYStreamLoader: NSObject, AVAssetResourceLoaderDelegate, @unchecked 
     func fillHead(_ item: DYAweme, remote: URL) async {
         let key = DYStreamStore.shared.register(item, remote: remote)
         guard let e = DYStreamStore.shared.entry(key) else { return }
-        do { try await ensureInfo(e) } catch { return }
+        do { try await ensureInfo(e, cacheOnly: true) } catch { return }
         while !Task.isCancelled {
 
             guard let horizon = DYStreamStore.shared.horizon(e) else { return }
@@ -634,7 +684,7 @@ final class DYStreamLoader: NSObject, AVAssetResourceLoaderDelegate, @unchecked 
 
             if busy { try? await Task.sleep(for: .milliseconds(150)); continue }
             defer { e.lock.lock(); e.inflight.removeAll { $0 == fetch }; e.lock.unlock() }
-            do { try await download(e, fetch, sink: nil) } catch { return }
+            do { try await download(e, fetch, cacheOnly: true, sink: nil) } catch { return }
         }
     }
 
@@ -851,23 +901,26 @@ final class DYStreamLoader: NSObject, AVAssetResourceLoaderDelegate, @unchecked 
     }
 
 
-    private func ensureInfo(_ e: DYStreamEntry) async throws {
+    private func ensureInfo(_ e: DYStreamEntry, cacheOnly: Bool = false) async throws {
         e.lock.lock()
         if e.total != nil { e.lock.unlock(); return }
         let t: Task<Void, Error>
         if let running = e.infoTask { t = running } else {
-            t = Task { try await self.download(e, 0..<DYStreamPlan.probeBytes, sink: nil) }
+            t = Task { try await self.download(e, 0..<DYStreamPlan.probeBytes, cacheOnly: cacheOnly, sink: nil) }
             e.infoTask = t
         }
         e.lock.unlock()
         do { try await t.value } catch {
             e.lock.lock(); if e.infoTask == t { e.infoTask = nil }; e.lock.unlock()
+            if !cacheOnly, error is DownloadError { try await ensureInfo(e); return }
             throw error
         }
     }
 
 
-    private func download(_ e: DYStreamEntry, _ range: Range<Int64>, sink: ((Data) -> Void)?) async throws {
+    private enum DownloadError: Error { case cacheBudget }
+
+    private func download(_ e: DYStreamEntry, _ range: Range<Int64>, cacheOnly: Bool = false, sink: ((Data) -> Void)?) async throws {
         var lastError: Error = URLError(.badServerResponse)
         e.lock.lock()
 
@@ -876,15 +929,19 @@ final class DYStreamLoader: NSObject, AVAssetResourceLoaderDelegate, @unchecked 
         if e.source != nil { candidates += e.sources.filter { !candidates.contains($0) } }
         let knownTotal = e.total
         e.lock.unlock()
+        guard range.lowerBound >= 0, !range.isEmpty,
+              range.upperBound - range.lowerBound <= DYStreamPlan.chunkBytes else { throw URLError(.badServerResponse) }
+        if cacheOnly, !DYStreamStore.shared.canCache(e, range: range) { throw DownloadError.cacheBudget }
         for target in candidates {
             try Task.checkCancellation()
             var r = URLRequest(url: target)
             DYMedia.headers.forEach { r.setValue($1, forHTTPHeaderField: $0) }
             r.setValue("bytes=\(range.lowerBound)-\(range.upperBound - 1)", forHTTPHeaderField: "Range")
+            r.setValue("identity", forHTTPHeaderField: "Accept-Encoding")
             do {
 
 
-                let chunks = DYChunkStream(session: session, request: r)
+                let chunks = try DYChunkStream(session: session, request: r, maximumBytes: range.upperBound - range.lowerBound)
 
                 chunks.onMetrics = { m in
                     guard DYStreamStore.shared.isCurrent(e.id), let t = m.transactionMetrics.last else { return }
@@ -905,55 +962,54 @@ final class DYStreamLoader: NSObject, AVAssetResourceLoaderDelegate, @unchecked 
                         DYLiveModel.log("DDSTREAMNET \(e.id.suffix(6)) \((resp as? HTTPURLResponse)?.statusCode ?? -1) at=\(range.lowerBound / 1024)KB len=\(kb)KB ttfb=\(ttfb)ms total=\(ms)ms \(kb * 1000 / Int64(ms))KB/s sink=\(sink != nil)")
                     }
                 }
-                guard let http = resp as? HTTPURLResponse, http.statusCode == 206 || http.statusCode == 200 else {
-                    let code = (resp as? HTTPURLResponse)?.statusCode ?? -1
-                    if target == e.resolved { e.lock.lock(); e.resolved = nil; e.lock.unlock() }
-                    lastError = URLError(.badServerResponse, userInfo: ["status": code])
-                    continue
+                guard let http = resp as? HTTPURLResponse, http.statusCode == 206,
+                      let parsed = DYStreamPlan.contentRange(http.value(forHTTPHeaderField: "Content-Range"), requested: range),
+                      http.value(forHTTPHeaderField: "Content-Encoding").map({ $0.lowercased() == "identity" }) ?? true else {
+                    throw URLError(.badServerResponse)
                 }
-                var total: Int64?
-                if http.statusCode == 206, let cr = http.value(forHTTPHeaderField: "Content-Range"),
-                   let slash = cr.split(separator: "/").last { total = Int64(slash) }
-                else if http.statusCode == 200, http.expectedContentLength > 0 { total = http.expectedContentLength }
-
-                if let knownTotal, let total, knownTotal != total {
-                    lastError = URLError(.badServerResponse)
-                    continue
+                let total = parsed.total
+                if let knownTotal, knownTotal != total { throw URLError(.badServerResponse) }
+                let length = parsed.range.upperBound - parsed.range.lowerBound
+                if let rawLength = http.value(forHTTPHeaderField: "Content-Length") {
+                    guard !rawLength.isEmpty, rawLength.utf8.allSatisfy({ $0 >= 48 && $0 <= 57 }),
+                          Int64(rawLength) == length else { throw URLError(.badServerResponse) }
                 }
-                e.lock.lock()
-                if e.total == nil { e.total = total }
-                if e.source == nil { e.source = target }
-                if let final = http.url, final != target { e.resolved = final }
-                e.lock.unlock()
-
-                var offset = http.statusCode == 206 ? range.lowerBound : 0
-                let feed = http.statusCode == 206 ? sink : nil
-                var buf = Data(); buf.reserveCapacity(64 * 1024)
-                func flush() throws {
-                    try Task.checkCancellation()
-                    e.lock.lock(); e.write(buf, at: offset); e.lock.unlock()
-                    feed?(buf)
-                    DYStreamStore.shared.noteFetched(Int64(buf.count))
-                    offset += Int64(buf.count)
-                    buf.removeAll(keepingCapacity: true)
-                }
+                var budget = try DYResponseBodyBudget(maximum: range.upperBound - range.lowerBound, expected: length)
+                var body = Data()
+                body.reserveCapacity(Int(length))
                 #if DEBUG
-
                 let throttle = Double(ProcessInfo.processInfo.environment["RETIK_NETKBPS"] ?? "") ?? 0
                 #endif
-                for try await chunk in chunks.data {
-                    buf.append(chunk)
-                    #if DEBUG
-                    if throttle > 0 { try await DYNetThrottle.take(chunk.count, kbps: throttle) }
-                    #endif
-                    if buf.count >= 64 * 1024 { try flush() }
+                try await withTaskCancellationHandler {
+                    for try await chunk in chunks.data {
+                        try Task.checkCancellation()
+                        try budget.accept(chunk.count)
+                        body.append(chunk)
+                        #if DEBUG
+                        if throttle > 0 { try await DYNetThrottle.take(chunk.count, kbps: throttle) }
+                        #endif
+                    }
+                    try Task.checkCancellation()
+                } onCancel: { chunks.cancel() }
+                try budget.finish()
+                e.lock.lock()
+                let consistent = e.total == nil || e.total == total
+                if consistent {
+                    e.total = total
+                    if e.source == nil { e.source = target }
+                    if let final = http.url, final != target { e.resolved = final }
                 }
-                if !buf.isEmpty { try flush() }
-                e.lock.lock(); e.saveMeta(); e.lock.unlock()
-                DYStreamStore.shared.finishIfComplete(e)
+                e.lock.unlock()
+                guard consistent else { throw URLError(.badServerResponse) }
+                let saved = DYStreamStore.shared.store(body, at: parsed.range.lowerBound, entry: e)
+                DYStreamStore.shared.noteFetched(Int64(body.count))
+                if cacheOnly && !saved { throw DownloadError.cacheBudget }
+                sink?(body)
+                if saved { DYStreamStore.shared.finishIfComplete(e) }
+                else { DYStreamStore.shared.scheduleTrim() }
                 return
             } catch {
-                e.lock.lock(); e.saveMeta(); e.lock.unlock()
+                if error is DownloadError { throw error }
                 if error is CancellationError || Task.isCancelled { throw CancellationError() }
 
 
@@ -1009,10 +1065,15 @@ final class DYChunkStream: NSObject, URLSessionDataDelegate, @unchecked Sendable
     private var respCont: CheckedContinuation<URLResponse, Error>?
     private var gotResponse: URLResponse?
     private var failed: Error?
+    private var streamFinished = false
 
-    init(session: URLSession, request: URLRequest) {
+    private var bodyBudget: DYResponseBodyBudget
+    private var payload = Data()
+
+    init(session: URLSession, request: URLRequest, maximumBytes: Int64) throws {
+        bodyBudget = try DYResponseBodyBudget(maximum: maximumBytes)
         var c: AsyncThrowingStream<Data, Error>.Continuation!
-        data = AsyncThrowingStream(bufferingPolicy: .unbounded) { c = $0 }
+        data = AsyncThrowingStream(bufferingPolicy: .bufferingOldest(1)) { c = $0 }
         cont = c
         super.init()
         let t = session.dataTask(with: request)
@@ -1052,28 +1113,67 @@ final class DYChunkStream: NSObject, URLSessionDataDelegate, @unchecked Sendable
 
     func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive response: URLResponse,
                     completionHandler: @escaping (URLSession.ResponseDisposition) -> Void) {
+        guard let http = response as? HTTPURLResponse, http.statusCode == 206,
+              response.expectedContentLength <= bodyBudget.maximum else {
+            fail(URLError(.badServerResponse))
+            completionHandler(.cancel)
+            return
+        }
         lock.lock(); gotResponse = response; let k = respCont; respCont = nil; lock.unlock()
         k?.resume(returning: response)
         completionHandler(.allow)
     }
 
+    private func fail(_ error: Error) {
+        lock.lock()
+        guard !streamFinished else { lock.unlock(); return }
+        failed = error; streamFinished = true
+        let k = respCont; respCont = nil
+        lock.unlock()
+        task?.cancel()
+        k?.resume(throwing: error)
+        cont.finish(throwing: error)
+    }
+
     func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
-        cont.yield(data)
+        lock.lock()
+        guard !streamFinished else { lock.unlock(); dataTask.cancel(); return }
+        do { try bodyBudget.accept(data.count) } catch {
+            lock.unlock(); fail(error); return
+        }
+        payload.append(data)
+        lock.unlock()
     }
 
     func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
         lock.lock()
+        if let active = self.task, active === task { self.task = nil }
         let k = respCont; respCont = nil
-        var error = error
-        if revived { error = URLError(.networkConnectionLost, userInfo: ["dd.revive": true]) }
-        if let error { failed = error }
+        let shouldFinish = !streamFinished
+        streamFinished = true
+        var completionError = error
+        if revived { completionError = URLError(.networkConnectionLost, userInfo: ["dd.revive": true]) }
+        if completionError == nil, shouldFinish, payload.isEmpty { completionError = URLError(.badServerResponse) }
+        if let completionError { failed = completionError }
+        let body = payload
+        payload = Data()
         lock.unlock()
-        if let error {
-            k?.resume(throwing: error)
-            cont.finish(throwing: (error as? URLError)?.code == .cancelled ? CancellationError() : error)
-        } else {
-            k?.resume(throwing: URLError(.badServerResponse))
+        if let completionError {
+            k?.resume(throwing: completionError)
+            if shouldFinish { cont.finish(throwing: (completionError as? URLError)?.code == .cancelled ? CancellationError() : completionError) }
+            return
+        }
+        guard shouldFinish else { return }
+        k?.resume(throwing: URLError(.badServerResponse))
+        switch cont.yield(body) {
+        case .enqueued:
             cont.finish()
+        case .dropped:
+            cont.finish(throwing: URLError(.dataLengthExceedsMaximum))
+        case .terminated:
+            break
+        @unknown default:
+            cont.finish(throwing: URLError(.unknown))
         }
     }
 }

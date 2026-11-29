@@ -19,19 +19,28 @@ enum DDUpdateChecker {
     static let dismissedKey = "retik_dismissed_update_v1"
 
     static func ipaURL(for version: String) -> URL {
-        URL(string: "https://github.com/\(repo)/releases/download/v\(version)/ReTik.ipa")!
+        DDUpdateLink.ipaURL(for: version, repo: repo)
     }
 
     static var latestIPAURL: URL {
-        URL(string: "https://github.com/\(repo)/releases/latest/download/ReTik.ipa")!
+        DDUpdateLink.latestIPAURL(repo: repo)
     }
 
     static func lcSignImportURL(for ipa: URL) -> URL {
-        var components = URLComponents()
-        components.scheme = "loadcontroller"
-        components.host = "import"
-        components.queryItems = [URLQueryItem(name: "url", value: ipa.absoluteString), URLQueryItem(name: "name", value: "ReTik.ipa")]
-        return components.url!
+        DDUpdateLink.url(for: .lcSign, ipaURL: ipa)
+    }
+
+    @MainActor
+    static func open(_ signer: DDUpdateSigner, ipaURL: URL) {
+        let importURL = DDUpdateLink.url(for: signer, ipaURL: ipaURL)
+        UIApplication.shared.open(importURL) { opened in
+            if !opened { UIApplication.shared.open(ipaURL) }
+        }
+    }
+
+    @MainActor
+    static func download(_ ipaURL: URL) {
+        UIApplication.shared.open(ipaURL)
     }
 
     static var repoURL: URL { URL(string: "https://github.com/\(repo)")! }
@@ -108,6 +117,6 @@ enum DDUpdateChecker {
 
     @MainActor
     static func open(_ update: DDUpdate) {
-        UIApplication.shared.open(update.pageURL)
+        open(.lcSign, ipaURL: update.ipaURL)
     }
 }

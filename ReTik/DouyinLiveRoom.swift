@@ -1390,11 +1390,18 @@ private let ddLiveCategories: [DYLiveCategory] = [
 
 private enum DYLiveCategoryChrome {
     static let expansionAnimation = Animation.spring(response: 0.36, dampingFraction: 0.86)
-    static let panelTransition = AnyTransition.move(edge: .trailing).combined(with: .opacity)
+    static let followAnimation = Animation.spring(response: 0.38, dampingFraction: 0.78)
     static let panelHorizontalPadding: CGFloat = 10
-    static let panelVerticalPadding: CGFloat = 8
-    static let chipHeight: CGFloat = 36
-    static let chipHorizontalPadding: CGFloat = 14
+    static let panelVerticalPadding: CGFloat = 10
+}
+
+private struct DYLiveFollowButtonStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .scaleEffect(configuration.isPressed ? 0.94 : 1)
+            .brightness(configuration.isPressed ? 0.06 : 0)
+            .animation(.spring(response: 0.24, dampingFraction: 0.58), value: configuration.isPressed)
+    }
 }
 
 @available(iOS 27.1, *)
@@ -1528,7 +1535,7 @@ struct DYLiveFeed: View {
 
     @State private var emojiOpen = false
     @State private var sendError: String?
-    @State private var showCategories = false
+    @State private var showGameZones = false
     @State private var showFollowLive = false
 
     @State private var liveAuthor: DYAweme.Author?
@@ -1777,22 +1784,6 @@ struct DYLiveFeed: View {
             gestureStartID = nil
             pinCurrentPage()
         }
-        .sheet(isPresented: $showCategories) {
-            DYLiveCategories(selection: model.zone) { z in
-                showCategories = false
-                cancelFollowPick()
-                if let z {
-                    model.select(z, bridge)
-                    selectedCategory = "game"
-                    categoryHint = "已切到「\(z.name)」专区"
-                } else {
-                    model.backToFeatured(bridge)
-                    selectedCategory = "featured"; categoryHint = nil
-                }
-            }
-            .presentationDetents([.medium, .large])
-            .presentationDragIndicator(.visible)
-        }
         .sheet(item: $liveAuthor, onDismiss: { DDPlayback.shared.releaseCover() }) { author in
             NavigationStack {
                 DYAuthorScreen(bridge: bridge, author: author, onWeb: { url in
@@ -1958,34 +1949,43 @@ struct DYLiveFeed: View {
 
 
     private var discoverBar: some View {
-        HStack(spacing: 8) {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 8) {
+                Button {
+                    withAnimation(DYLiveCategoryChrome.expansionAnimation) { showDiscover.toggle() }
+                } label: {
+                    Image(systemName: showDiscover ? "xmark" : "square.grid.2x2")
+                        .font(.subheadline.weight(.semibold))
+                        .frame(width: 36, height: 36)
+                        .ddMediaGlassCircle()
+                        .frame(width: DYLivePreviewChrome.minTapHeight, height: DYLivePreviewChrome.minTapHeight)
+                        .contentShape(Rectangle())
+                }
+                .foregroundStyle(.primary).buttonStyle(.plain)
+                .accessibilityLabel(showDiscover ? "收起" : "发现更多")
+                .accessibilityIdentifier("live.discover")
+
+                Spacer(minLength: 8)
+                if !model.followLive.isEmpty { followLiveButton }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+
             if showDiscover {
                 discoverPanel
-                    .frame(maxWidth: .infinity, alignment: .trailing)
-                    .transition(.move(edge: .trailing).combined(with: .opacity))
+                    .transition(.move(edge: .top).combined(with: .opacity))
             }
-            Button {
-                withAnimation(DYLiveCategoryChrome.expansionAnimation) { showDiscover.toggle() }
-            } label: {
-                Image(systemName: showDiscover ? "xmark" : "square.grid.2x2")
-                    .font(.subheadline.weight(.semibold))
-                    .frame(width: 36, height: 36)
-                    .ddMediaGlassCircle()
-                    .frame(width: DYLivePreviewChrome.minTapHeight, height: DYLivePreviewChrome.minTapHeight)
-                    .contentShape(Rectangle())
-            }
-            .foregroundStyle(.primary).buttonStyle(.plain)
-            .accessibilityLabel(showDiscover ? "收起" : "发现更多")
-            .accessibilityIdentifier("live.discover")
-            if !showDiscover, !model.followLive.isEmpty { followLiveButton }
         }
-        .frame(maxWidth: .infinity, alignment: .trailing)
+        .frame(maxWidth: .infinity, alignment: .leading)
         .animation(DYLiveCategoryChrome.expansionAnimation, value: showDiscover)
     }
 
     private var discoverPanel: some View {
-        VStack(alignment: .trailing, spacing: 8) {
+        VStack(alignment: .leading, spacing: 10) {
             categoryStrip
+            if selectedCategory == "game", showGameZones {
+                gameZoneGrid
+                    .transition(.move(edge: .top).combined(with: .opacity))
+            }
             if let categoryHint {
                 Text(categoryHint).font(.caption)
                     .foregroundStyle(theme.media.onMediaSecondary.color(for: scheme))
@@ -1993,11 +1993,10 @@ struct DYLiveFeed: View {
         }
         .padding(.horizontal, DYLiveCategoryChrome.panelHorizontalPadding)
         .padding(.vertical, DYLiveCategoryChrome.panelVerticalPadding)
+        .frame(maxWidth: .infinity, alignment: .leading)
         .background(.clear)
-        .glassEffect(.regular, in: .capsule)
-        .frame(maxWidth: .infinity, alignment: .trailing)
+        .glassEffect(.regular, in: .rect(cornerRadius: 16))
     }
-
 
     private var categoryStrip: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -2026,24 +2025,83 @@ struct DYLiveFeed: View {
         .foregroundStyle(foreground)
     }
 
+    private var gameZoneGrid: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Text("游戏专区").font(.subheadline.weight(.semibold))
+                Spacer(minLength: 8)
+                Button {
+                    withAnimation(DYLiveCategoryChrome.expansionAnimation) { showGameZones = false }
+                } label: {
+                    Image(systemName: "chevron.up")
+                        .font(.caption.weight(.semibold))
+                        .frame(width: 32, height: 32)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("收起游戏专区")
+                .accessibilityIdentifier("live.categories.close")
+            }
+
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: 92), spacing: 8)], spacing: 8) {
+                ForEach(DYLiveZone.all, id: \.self) { zone in
+                    Button { selectGameZone(zone) } label: {
+                        Text(zone.name)
+                            .font(.caption.weight(model.zone == zone ? .semibold : .medium))
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.82)
+                            .foregroundStyle(foreground)
+                            .padding(.horizontal, 8)
+                            .frame(maxWidth: .infinity, minHeight: 38)
+                            .background(RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                .fill(model.zone == zone
+                                    ? foreground.opacity(0.22)
+                                    : theme.media.chromeFill.color(for: scheme)))
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("live.category.game.zone.\(zone.id)")
+                    .accessibilityValue(model.zone == zone ? "已选择" : "未选择")
+                }
+            }
+        }
+        .foregroundStyle(foreground)
+        .accessibilityIdentifier("live.category.game.zones")
+    }
+
     private func pickCategory(_ c: DYLiveCategory) {
         cancelFollowPick()
         switch c.kind {
         case .featured:
-            selectedCategory = c.id; categoryHint = nil
-            model.backToFeatured(bridge)
-        case .gameZones:
             selectedCategory = c.id
-            model.select(DYLiveZone(id: "103", type: "4", name: "游戏"), bridge)
-            categoryHint = "「游戏」下可选具体专区"
-            showCategories = true
+            categoryHint = nil
+            model.backToFeatured(bridge)
+            withAnimation(DYLiveCategoryChrome.expansionAnimation) { showGameZones = false }
+        case .gameZones:
+            let wasSelected = selectedCategory == c.id
+            selectedCategory = c.id
+            categoryHint = nil
+            if !wasSelected {
+                model.select(DYLiveZone(id: "103", type: "4", name: "游戏"), bridge)
+            }
+            withAnimation(DYLiveCategoryChrome.expansionAnimation) {
+                showGameZones = wasSelected ? !showGameZones : true
+            }
         case .partition(let zone):
-            selectedCategory = c.id; categoryHint = nil
+            selectedCategory = c.id
+            categoryHint = nil
             model.select(zone, bridge)
+            withAnimation(DYLiveCategoryChrome.expansionAnimation) { showGameZones = false }
         }
         if !classicPreviewChrome {
             withAnimation(.easeInOut(duration: 0.2)) { showDiscover = false }
         }
+    }
+
+    private func selectGameZone(_ zone: DYLiveZone) {
+        cancelFollowPick()
+        selectedCategory = "game"
+        categoryHint = "已切到「\(zone.name)」专区"
+        model.select(zone, bridge)
     }
 
     private func dismissPreviewOverlays() {
@@ -2108,7 +2166,9 @@ struct DYLiveFeed: View {
     private var followLiveButton: some View {
         let count = model.followLive.count
         let shown = Array(model.followLive.prefix(3))
-        return Button { followStripExpanded.toggle() } label: {
+        return Button {
+            withAnimation(DYLiveCategoryChrome.followAnimation) { followStripExpanded.toggle() }
+        } label: {
             HStack(spacing: 4) {
                 HStack(spacing: -10) {
                     ForEach(shown) { r in
@@ -2129,7 +2189,9 @@ struct DYLiveFeed: View {
             .frame(minHeight: DYLivePreviewChrome.minTapHeight)
             .contentShape(Rectangle())
         }
-        .foregroundStyle(.primary).buttonStyle(.plain)
+        .foregroundStyle(.primary)
+        .buttonStyle(DYLiveFollowButtonStyle())
+        .symbolEffect(.bounce, value: followStripExpanded)
         .accessibilityIdentifier("live.follow")
         .accessibilityLabel("\(count) 位正在直播（关注的主播）")
     }

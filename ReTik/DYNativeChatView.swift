@@ -9,22 +9,73 @@ final class DYNativeChatModel: ObservableObject {
     @Published private(set) var loading = false
     @Published private(set) var loadingOlder = false
     @Published private(set) var hasMore = true
+    @Published private(set) var senderAvatars: [UInt64: String] = [:]
+    @Published private(set) var senderSecIDs: [UInt64: String] = [:]
     @Published private(set) var error: String?
     @Published private(set) var revision = 0
     private(set) var conversationID = ""
     private var conversation: DYIMConversation?
+    private var activeBridge: DouyinBridge?
     private var oldestIndex: UInt64 = 0
     private var poller: Task<Void, Never>?
+    private var resolvingAvatarIDs = Set<UInt64>()
+    private var resolvedAvatarIDs = Set<UInt64>()
 
     var selfUID: UInt64 { DYNativeIM.shared.selfUID }
 
+    private func resolveSenderAvatars(_ page: [DYIMMessage], conversation: DYIMConversation, bridge: DouyinBridge) {
+        let incoming = page.filter { $0.sender != selfUID && $0.sender > 0 }
+        let participantSec = Dictionary(conversation.participants.map { ($0.uid, $0.sec) }, uniquingKeysWith: { first, _ in first })
+        for message in incoming {
+            let sec = message.secSender.isEmpty ? participantSec[message.sender] ?? "" : message.secSender
+            if !sec.isEmpty { senderSecIDs[message.sender] = sec }
+        }
+        let people = Dictionary(incoming.compactMap { message -> (UInt64, String)? in
+            let sec = message.secSender.isEmpty ? participantSec[message.sender] ?? "" : message.secSender
+            return sec.isEmpty ? nil : (message.sender, sec)
+        }, uniquingKeysWith: { first, _ in first })
+        for uid in incoming.map(\.sender) {
+            if let user = DYNativeIM.shared.cachedUser(uid: uid) {
+                if !user.avatar.isEmpty { senderAvatars[uid] = user.avatar }
+                if !user.sec.isEmpty { senderSecIDs[uid] = user.sec }
+            }
+        }
+        for message in incoming where senderSecIDs[message.sender] == nil {
+            if let sec = participantSec[message.sender], !sec.isEmpty { senderSecIDs[message.sender] = sec }
+        }
+        let missing = people.filter {
+            senderAvatars[$0.key] == nil
+                && !resolvingAvatarIDs.contains($0.key)
+                && !resolvedAvatarIDs.contains($0.key)
+        }
+        guard !missing.isEmpty else { return }
+        let requestedConversationID = conversationID
+        missing.keys.forEach { resolvingAvatarIDs.insert($0) }
+        Task { [weak self] in
+            guard let self else { return }
+            let users = await DYNativeIM.shared.users(missing.map { (uid: $0.key, sec: $0.value) }, bridge: bridge)
+            guard conversationID == requestedConversationID, activeBridge === bridge else { return }
+            for id in missing.keys {
+                resolvingAvatarIDs.remove(id)
+                resolvedAvatarIDs.insert(id)
+                if let avatar = users[String(id)]?.avatar, !avatar.isEmpty { senderAvatars[id] = avatar }
+                if let sec = users[String(id)]?.sec, !sec.isEmpty { senderSecIDs[id] = sec }
+            }
+        }
+    }
 
-    func open(_ rowID: String) async {
+
+    func open(_ rowID: String, bridge: DouyinBridge) async {
+        activeBridge = bridge
         let id = rowID.hasPrefix("conversation:") ? String(rowID.dropFirst("conversation:".count)) : rowID
         if conversationID != id {
             conversationID = id
             conversation = nil
             messages = DYNativeChatStore.load(id)
+            senderAvatars = [:]
+            senderSecIDs = [:]
+            resolvedAvatarIDs = []
+            resolvingAvatarIDs = []
             hasMore = true
             error = nil
             oldestIndex = 0
@@ -37,6 +88,8 @@ final class DYNativeChatModel: ObservableObject {
 
     func close() {
         poller?.cancel(); poller = nil
+        activeBridge = nil
+        resolvingAvatarIDs.removeAll()
     }
 
     private func resolve() async throws -> DYIMConversation? {
@@ -56,6 +109,7 @@ final class DYNativeChatModel: ObservableObject {
             guard conversationID == id else { return }
             merge(page.messages)
             if oldestIndex == 0 { oldestIndex = page.messages.map(\.index).min() ?? 0; hasMore = page.hasMore }
+            if let bridge = activeBridge { resolveSenderAvatars(page.messages, conversation: c, bridge: bridge) }
             error = nil
             DYLiveModel.log("DDNATIVECHAT msgs conv=\(id.suffix(6)) n=\(page.messages.count) total=\(messages.count) ms=\(Int(Date().timeIntervalSince(t0) * 1000))")
         } catch {
@@ -165,7 +219,7 @@ struct DYNativeChatView: View {
     var onPhoto: ([URL], Int) -> Void
 
     var onPhotoData: (UIImage) -> Void = { _ in }
-    var onProfile: (() -> Void)?
+    var onProfile: ((UInt64, String) -> Void)?
     @Environment(\.appTheme) private var theme
     @Environment(\.colorScheme) private var scheme
 
@@ -240,7 +294,7 @@ struct DYNativeChatView: View {
             Text(t).font(.caption).foregroundStyle(.secondary).frame(maxWidth: .infinity)
         } else {
             HStack(alignment: .top, spacing: 8) {
-                if mine { Spacer(minLength: 48) } else { avatar }
+                if mine { Spacer(minLength: 48) } else { avatar(for: m) }
                 content(m, mine: mine)
                     .opacity(m.status == -1 ? 0.6 : 1)
                 if mine { avatarMine } else { Spacer(minLength: 48) }
@@ -248,15 +302,21 @@ struct DYNativeChatView: View {
         }
     }
 
-    private var avatar: some View {
-        Button { onProfile?() } label: {
-            CachedAsyncImage(url: row.avatar.flatMap(URL.init(string:))) { $0.resizable().scaledToFill() } placeholder: {
+    private func avatar(for message: DYIMMessage) -> some View {
+        let avatarURL = model.senderAvatars[message.sender].flatMap(URL.init(string:))
+        let senderName = DYNativeIM.shared.cachedUser(uid: message.sender)?.name
+        return Button {
+            if let sec = model.senderSecIDs[message.sender], !sec.isEmpty {
+                onProfile?(message.sender, sec)
+            }
+        } label: {
+            CachedAsyncImage(url: avatarURL) { $0.resizable().scaledToFill() } placeholder: {
                 Image(systemName: "person.crop.circle.fill").resizable().scaledToFit().foregroundStyle(.secondary)
             }
             .frame(width: 36, height: 36).clipShape(.circle)
         }
         .buttonStyle(.plain)
-        .accessibilityLabel(row.name)
+        .accessibilityLabel(senderName ?? "消息发送者")
     }
 
     private var avatarMine: some View {
@@ -385,8 +445,11 @@ struct DYEncryptedImage: View {
         guard let url else { failed = true; return }
         if let hit = DYEncryptedImageCache.get(url) { image = hit; return }
         do {
-            let (data, resp) = try await URLSession.shared.data(from: url)
-            guard (resp as? HTTPURLResponse)?.statusCode == 200 else { failed = true; return }
+            var request = URLRequest(url: url)
+            request.timeoutInterval = 20
+            request.cachePolicy = .reloadIgnoringLocalCacheData
+            let (data, _) = try await DYBoundedImageData.data(for: request, maxBytes: DYEncryptedImageCache.responseLimit)
+            try Task.checkCancellation()
             guard let plain = DYEncryptedImageCache.decrypt(data, hexKey: skey), let img = UIImage(data: plain) else {
                 DYLiveModel.log("DDNATIVECHAT img decrypt fail bytes=\(data.count)")
                 failed = true; return
@@ -398,7 +461,15 @@ struct DYEncryptedImage: View {
 }
 
 enum DYEncryptedImageCache {
-    private static let mem = NSCache<NSURL, UIImage>()
+    private static let diskLimit = 64 * 1024 * 1024
+    static let responseLimit = 24 * 1024 * 1024
+    private static let mem: NSCache<NSURL, UIImage> = {
+        let cache = NSCache<NSURL, UIImage>()
+        cache.countLimit = 24
+        cache.totalCostLimit = 32 * 1024 * 1024
+        return cache
+    }()
+    private static let io = DispatchQueue(label: "native-chat-image-cache", qos: .utility)
     private static func file(_ url: URL) -> URL {
         let dir = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0].appendingPathComponent("native-chat-img", isDirectory: true)
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
@@ -407,13 +478,37 @@ enum DYEncryptedImageCache {
     }
     static func get(_ url: URL) -> UIImage? {
         if let m = mem.object(forKey: url as NSURL) { return m }
-        guard let d = try? Data(contentsOf: file(url)), let img = UIImage(data: d) else { return nil }
-        mem.setObject(img, forKey: url as NSURL)
+        let path = file(url)
+        guard let d = DYBoundedImageData.cachedData(at: path, maxBytes: responseLimit), let img = UIImage(data: d) else { return nil }
+        try? FileManager.default.setAttributes([.modificationDate: Date()], ofItemAtPath: path.path)
+        let cost = img.cgImage.map { $0.bytesPerRow * $0.height } ?? 0
+        mem.setObject(img, forKey: url as NSURL, cost: cost)
         return img
     }
     static func put(_ url: URL, _ data: Data, _ img: UIImage) {
-        mem.setObject(img, forKey: url as NSURL)
-        try? data.write(to: file(url), options: .atomic)
+        let cost = img.cgImage.map { $0.bytesPerRow * $0.height } ?? 0
+        mem.setObject(img, forKey: url as NSURL, cost: cost)
+        let target = file(url)
+        let directory = target.deletingLastPathComponent()
+        io.async {
+            try? data.write(to: target, options: .atomic)
+            let keys: [URLResourceKey] = [.contentModificationDateKey, .fileSizeKey]
+            guard let files = try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: keys) else { return }
+            var entries: [(URL, Int, Date)] = []
+            var total = 0
+            for file in files {
+                guard let values = try? file.resourceValues(forKeys: Set(keys)), let size = values.fileSize else { continue }
+                entries.append((file, size, values.contentModificationDate ?? .distantPast))
+                total += size
+            }
+            if total > diskLimit {
+                let targetSize = diskLimit * 4 / 5
+                for entry in entries.sorted(by: { $0.2 < $1.2 }) where total > targetSize {
+                    try? FileManager.default.removeItem(at: entry.0)
+                    total -= entry.1
+                }
+            }
+        }
     }
     static func decrypt(_ data: Data, hexKey: String) -> Data? {
         var key = Data()

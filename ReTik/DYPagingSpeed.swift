@@ -182,6 +182,8 @@ final class DYPagingDelegate: NSObject, UIScrollViewDelegate {
     private let didSettle: (String) -> Void
     private let willSettle: (String) -> Void
     private var targetID: String?
+    private var targetIndex: Int?
+    private var targetIDsSnapshot: [String] = []
 
 
 
@@ -290,6 +292,8 @@ final class DYPagingDelegate: NSObject, UIScrollViewDelegate {
             if blockedCount[id, default: 0] <= 3 {
                 let curY = CGFloat(curIndex) * scrollView.bounds.height - scrollView.adjustedContentInset.top
                 targetID = items[curIndex]
+                targetIndex = curIndex
+                targetIDsSnapshot = items
                 target = CGPoint(x: scrollView.contentOffset.x, y: curY)
                 targetContentOffset.pointee = scrollView.contentOffset
                 DYLiveModel.log("DDBLOCK next=\(id.suffix(4)) 未就绪，弹回当前页 #\(blockedCount[id, default: 0])")
@@ -298,6 +302,8 @@ final class DYPagingDelegate: NSObject, UIScrollViewDelegate {
             DYLiveModel.log("DDFORCE next=\(id.suffix(4)) 拦了 3 次仍未就绪，放行")
         }
         targetID = items[index]
+        targetIndex = index
+        targetIDsSnapshot = items
         target = targetContentOffset.pointee
 
         targetContentOffset.pointee = scrollView.contentOffset
@@ -335,7 +341,8 @@ final class DYPagingDelegate: NSObject, UIScrollViewDelegate {
     }
     func tick(_ displayLink: CADisplayLink) {
         guard let scroll, let capturedTarget = target, let targetID,
-              let index = ids().firstIndex(of: targetID), scroll.delegate === self,
+              let index = targetIndex, targetIDsSnapshot.indices.contains(index), targetIDsSnapshot[index] == targetID,
+              scroll.delegate === self,
               !scroll.isDragging, scroll.window != nil else {
 
             if let s = self.scroll, !s.isDragging { DDAudioFloor.cancel("settle-abort") }
@@ -380,6 +387,8 @@ final class DYPagingDelegate: NSObject, UIScrollViewDelegate {
               link == nil, currentID() == from, let index = ids().firstIndex(of: to) else { return false }
         let y = CGFloat(index) * scroll.bounds.height - scroll.adjustedContentInset.top
         targetID = to
+        targetIndex = index
+        targetIDsSnapshot = ids()
         target = CGPoint(x: scroll.contentOffset.x, y: y)
         start = scroll.contentOffset; startTime = CACurrentMediaTime()
         expected = start; jumpFixes = 0; earlyFired = false
@@ -394,7 +403,9 @@ final class DYPagingDelegate: NSObject, UIScrollViewDelegate {
 
 
     func listChanged() {
-        if link != nil, let targetID, ids().contains(targetID) {
+        if link != nil, let targetID, let index = ids().firstIndex(of: targetID) {
+            targetIndex = index
+            targetIDsSnapshot = ids()
             DYLiveModel.log("DDLISTKEEP 收尾中列表更新，继续滑到 \(targetID.suffix(4))")
             return
         }
@@ -422,7 +433,7 @@ final class DYPagingDelegate: NSObject, UIScrollViewDelegate {
             scroll.setContentOffset(CGPoint(x: scroll.contentOffset.x, y: y), animated: false)
         }
     }
-    private func stop() { link?.invalidate(); link = nil; target = nil; targetID = nil; expected = nil }
+    private func stop() { link?.invalidate(); link = nil; target = nil; targetID = nil; targetIndex = nil; targetIDsSnapshot = []; expected = nil }
     func detach() {
 
         if link != nil || target != nil { DDAudioFloor.cancel("detach") }

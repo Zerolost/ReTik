@@ -10,7 +10,7 @@ SOURCE = (ROOT / 'ReTik/DYPagingSpeed.swift').read_text()
 
 class PagingSpeedTests(unittest.TestCase):
     def test_preference_defaults_and_durations(self):
-        enum = SOURCE[SOURCE.index('enum DYPagingSpeed:'):SOURCE.index('/// Attach inside the ScrollView')]
+        enum = SOURCE[SOURCE.index('enum DYPagingSpeed:'):SOURCE.index('struct DYPagingSpeedBridge')]
         code = 'import Foundation\n' + enum + '''
 precondition(DYPagingSpeed.resolved("invalid") == .standard)
 precondition(DYPagingSpeed.resolved("") == .standard)
@@ -32,9 +32,9 @@ print("paging preference passed")
             result = subprocess.run(['swift', str(path)], text=True, capture_output=True)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
     def test_swipe_decision(self):
-        start = SOURCE.index('// MARK: - feed-paging-decision\n')
-        end = SOURCE.index('// MARK: - feed-paging-decision-end\n', start)
-        code = 'import Foundation\nimport CoreGraphics\n' + SOURCE[start:end] + '''
+        start = SOURCE.index('enum DYFeedPagingDecision {')
+        end = SOURCE.index('private final class DYPagingDisplayTarget', start)
+        code = 'import Foundation\ntypealias CGFloat = Double\ntypealias CFTimeInterval = Double\n' + SOURCE[start:end] + '''
 typealias D = DYFeedPagingDecision
 let h: CGFloat = 669
 

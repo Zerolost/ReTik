@@ -51,41 +51,26 @@ if failures.isEmpty {
 
 
 class FollowLivePickerTests(unittest.TestCase):
-    def test_sheet_layout(self):
-        start = LIVE.index(START)
-        end = LIVE.index(END, start)
-        swift = "import Foundation\n" + LIVE[start:end] + "\n" + HARNESS
-        with tempfile.TemporaryDirectory(prefix="doudou-follow-sheet-") as tmp:
-            path = Path(tmp) / "main.swift"
-            path.write_text(swift)
-            completed = subprocess.run(["swift", str(path)], check=False, capture_output=True, text=True)
-        if completed.returncode != 0:
-            self.fail(completed.stdout + completed.stderr)
-        self.assertIn("DYFollowLiveSheetLayout passed", completed.stdout)
+    def test_category_and_follow_controls_share_top_row(self):
+        dock = LIVE.split("private var discoverBar", 1)[1].split("private var discoverPanel", 1)[0]
+        self.assertIn("followLiveButton", dock)
+        self.assertIn("Spacer", dock)
+        self.assertIn("live.discover", dock)
+        self.assertIn('accessibilityIdentifier("live.follow")', LIVE)
+        self.assertIn("followAnimation", LIVE)
+        self.assertIn("gameZoneGrid", LIVE)
+        self.assertNotIn("DYFollowLiveStrip", LIVE)
 
     def test_live_discovery_has_one_followed_entry(self):
         feed = LIVE.split("struct DYLiveFeed", 1)[1].split("private struct DYLiveRoomPage", 1)[0]
-        sheet = LIVE.split("private struct DYFollowLiveSheet", 1)[1].split("#if DEBUG", 1)[0]
         self.assertNotIn("DYFollowLiveStrip", LIVE)
         self.assertNotIn("DYFollowLiveStrip", EXTRAS)
         self.assertIn('位正在直播', feed)
         self.assertIn("followStripExpanded", feed)
+        self.assertIn('accessibilityIdentifier("live.follow.strip")', LIVE)
+        self.assertIn('accessibilityIdentifier("live.category.game.zones")', LIVE)
         self.assertNotIn('Label("我的关注"', feed)
         self.assertNotIn('Label("关注直播"', feed)
-        self.assertIn('.navigationTitle("我的关注")', sheet)
-        self.assertNotIn('.navigationTitle("关注直播")', sheet)
-        self.assertNotIn("ScrollView(.horizontal)", sheet)
-        self.assertIn("ScrollView {", sheet)
-        self.assertIn('Text("直播中")', sheet)
-        self.assertIn('Text("\\(room.viewers) 在看")', sheet)
-        self.assertIn("CachedAsyncImage", sheet)
-        self.assertIn("chevron.right", sheet)
-        self.assertIn("DYFollowLiveSheetLayout.ringWidth", sheet)
-        self.assertIn("DYFollowLiveSheetLayout.minimumTap", sheet)
-        self.assertIn('accessibilityIdentifier("live.follow.room.\\(room.id)")', sheet)
-        self.assertIn("model.pick(room, bridge: bridge, open: onPick)", sheet)
-        self.assertIn("placeholder:", sheet)
-        self.assertIn(".presentationDetents([.height(sheetDetent)])", sheet)
         self.assertIn("struct DYFollowFeed", EXTRAS)
 
     def test_follow_feed_has_no_live_row(self):

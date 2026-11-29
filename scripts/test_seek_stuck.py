@@ -13,8 +13,8 @@ sk = p[p.index("    private func seekTo(_ pos: Double) {"):p.index("    private 
 done = sk[sk.index("seamAudio.didFinishVideoSeek("):]
 check("kickIfOverCautious(player, delays:" in done and "seekGen: gen" in done, "跳转落地后踢「怕卡」等待")
 check("watchSeekStuck(player, target: pos, gen: gen)" in done, "跳转落地后挂卡死兜底")
-i_ph = sk.find("DYStreamStore.shared.setPlayhead(id, pos)"); i_seek = sk.find("player?.seek(to:")
-check(i_ph != -1 and i_ph < i_seek, "跳转前就把下载播放位置挪到落点")
+i_ph = sk.find("reportStreamPlayhead(pos, force: true)"); i_seek = sk.find("player?.seek(to:")
+check("lastReportedStreamPlayhead = nil" in sk and i_ph != -1 and i_ph < i_seek, "跳转前重置节流并把下载播放位置挪到落点")
 check("seekGen &+= 1" in sk, "每次跳转换代号")
 
 kc = p[p.index("    private func kickIfOverCautious("):][:1200]

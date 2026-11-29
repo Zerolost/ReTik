@@ -1,8 +1,27 @@
 import SwiftUI
 
+private struct DYChatAvatarTransitionModifier: ViewModifier {
+    let namespace: Namespace.ID?
+    let id: String?
+    let isSource: Bool
+
+    @ViewBuilder
+    func body(content: Content) -> some View {
+        if let namespace, let id {
+            content.matchedGeometryEffect(id: id, in: namespace, properties: .frame, anchor: .center, isSource: isSource)
+        } else {
+            content
+        }
+    }
+}
+
+
 struct DYChatHeader: View {
     let row: DYConversationRow
     var maximumWidth: CGFloat = 340
+    var transitionNamespace: Namespace.ID? = nil
+    var transitionID: String? = nil
+    var transitionIsSource = false
     let onProfile: (() -> Void)?
 
     var body: some View {
@@ -28,6 +47,7 @@ struct DYChatHeader: View {
                 Image(systemName: "person.crop.circle.fill").resizable().scaledToFit()
             }
             .frame(width: 36, height: 36).clipShape(.circle)
+            .modifier(DYChatAvatarTransitionModifier(namespace: transitionNamespace, id: transitionID, isSource: transitionIsSource))
             .accessibilityHidden(true)
             Text(row.name).font(.headline).lineLimit(1)
             if let streak = row.streak { DYStreakBadge(streak: streak) }
