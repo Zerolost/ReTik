@@ -11,6 +11,8 @@ struct DYStorageScreen: View {
     @State private var confirming = false
     @State private var scanFailed = false
     @State private var cleanupSucceeded: Bool?
+    @State private var diagnosticURL: URL?
+    @State private var exportError: String?
 
     var onCleared: () -> Void = {}
 
@@ -24,6 +26,25 @@ struct DYStorageScreen: View {
             }
             if let usage {
                 Section {
+                    if let diagnosticURL {
+                        ShareLink(item: diagnosticURL, subject: Text("ReTik 诊断日志"), message: Text("ReTik WebView JavaScript 诊断日志")) {
+                            Label("导出诊断日志", systemImage: "square.and.arrow.up")
+                        }
+                        .accessibilityIdentifier("storage.export-diagnostics")
+                    } else {
+                        Button {
+                            Task { await prepareDiagnosticLog() }
+                        } label: {
+                            Label("导出诊断日志", systemImage: "square.and.arrow.up")
+                        }
+                        .disabled(scanning || clearing)
+                        .accessibilityIdentifier("storage.export-diagnostics")
+                    }
+                    if let exportError {
+                        Text(exportError)
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                    }
                     storageRow("App 大小", bytes: usage.app, total: usage.total, color: DYStorageRing.appColor)
                     ForEach(DYStorageFiles.Category.allCases, id: \.self) { category in
                         let row = storageRow(title(category), bytes: usage.categories[category, default: 0],
@@ -176,6 +197,29 @@ struct DYStorageScreen: View {
         scanning = true
         defer { scanning = false }
         await updateUsage()
+    }
+
+    private func prepareDiagnosticLog() async {
+        exportError = nil
+        let documents = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+        let source = documents.appendingPathComponent("ddlog.txt")
+        guard FileManager.default.fileExists(atPath: source.path) else {
+            exportError = "还没有诊断日志"
+            diagnosticURL = nil
+            return
+        }
+        let target = FileManager.default.temporaryDirectory
+            .appendingPathComponent("ReTik-diagnostics-\(Int(Date().timeIntervalSince1970)).txt")
+        do {
+            if FileManager.default.fileExists(atPath: target.path) {
+                try FileManager.default.removeItem(at: target)
+            }
+            try FileManager.default.copyItem(at: source, to: target)
+            diagnosticURL = target
+        } catch {
+            diagnosticURL = nil
+            exportError = "准备日志失败：\(error.localizedDescription)"
+        }
     }
 
     private func updateUsage() async {
