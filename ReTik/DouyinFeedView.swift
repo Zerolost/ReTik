@@ -1544,7 +1544,7 @@ final class DYPreloader {
         release(a.id, old)
 
         let item = AVPlayerItem(asset: DYMedia.asset(remote))
-        item.preferredForwardBufferDuration = DYPlaybackWarmPolicy.distantForwardBufferSeconds
+        item.preferredForwardBufferDuration = DYPlaybackWarmPolicy.forwardBufferSeconds(isImmediateNext: a.id == nextID)
         let p = AVPlayer(playerItem: item)
         p.isMuted = true
         p.automaticallyWaitsToMinimizeStalling = true
