@@ -674,7 +674,7 @@ struct DYMessagesScreen: View {
     @State private var selectedNoticeGroups: [DYMsgRoute: DYNoticeGroup] = [:]
 
     private static let messageToolbarInset: CGFloat = 56
-    private static let messageToolbarContentClearance: CGFloat = 48
+    fileprivate static let messageToolbarContentClearance: CGFloat = 48
     private var messageRouteAnimation: Animation {
         reduceMotion ? .easeInOut(duration: 0.12) : .easeInOut(duration: 0.26)
     }
