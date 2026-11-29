@@ -1,10 +1,9 @@
 #!/bin/sh
-
 set -e
 cd "$(dirname "$0")/../Vendor/VLCKit"
 [ -d VLCKit-all.xcframework ] && { echo "已存在 VLCKit-all.xcframework"; exit 0; }
-URL=https:
-MIRROR_URL=https:
+URL=https://github.com/tylerjonesio/vlckit-spm/releases/download/3.6.0/VLCKit-all.xcframework.zip
+MIRROR_URL=https://ghproxy.net/$URL
 SUM=5da4747e001900bbb4153f58db2be4695096c9c2350aea00376ad67b39c053f6
 if ! curl -4 -L --fail --connect-timeout 20 --retry 3 --retry-all-errors -o vlckit.zip "$URL"; then
   echo "GitHub 直连失败，改用镜像下载…"
