@@ -1183,7 +1183,7 @@ final class DouyinBridge: NSObject, ObservableObject, WKNavigationDelegate {
         const ai = a && a.anchor_info;
         if (!ai || typeof ai.extra !== 'string') return null;
         const list = JSON.parse(ai.extra);
-        const p = (Array.isArray(list) ? list : [list]).find(x => x && x.product_id && /^https:\/\/[a-z0-9.-]*(douyin|jinritemai)\.com\
+        const p = (Array.isArray(list) ? list : [list]).find(x => x && x.product_id && /^https:\/\/[a-z0-9.-]*(douyin|jinritemai)\.com\//.test(x.product_detail_schema || x.jump_schema || ''));
         if (!p) return null;
         const img = p.elastic_images && p.elastic_images[0] && ((p.elastic_images[0].url_list || [])[0] || p.elastic_images[0].uri);
         return { id: String(p.product_id), promotionId: p.promotion_id ? String(p.promotion_id) : null, title: p.title || p.elastic_title || '商品',
