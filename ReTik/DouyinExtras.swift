@@ -2112,6 +2112,61 @@ struct FlowLayout: Layout {
 
 
 
+private struct DYMineGlassPicker<Option: Identifiable>: View where Option.ID: Equatable {
+    @Binding var selection: Option
+    let options: [Option]
+    let slotWidth: CGFloat
+    let title: (Option) -> String
+    let accessibilityID: (Option) -> String
+
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Namespace private var pickerNamespace
+
+    private var selectionAnimation: Animation? {
+        reduceMotion ? nil : .spring(response: 0.34, dampingFraction: 0.82)
+    }
+
+    var body: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 5) {
+                ForEach(options) { option in
+                    let isSelected = selection.id == option.id
+                    Button {
+                        withAnimation(selectionAnimation) { selection = option }
+                    } label: {
+                        Text(title(option))
+                            .font(.subheadline.weight(isSelected ? .semibold : .medium))
+                            .foregroundStyle(Color.primary.opacity(isSelected ? 1 : 0.68))
+                            .frame(width: slotWidth, height: 42)
+                            .background {
+                                if isSelected {
+                                    Capsule()
+                                        .fill(.clear)
+                                        .matchedGeometryEffect(id: "picker-selection", in: pickerNamespace)
+                                        .glassEffect(.regular.interactive(), in: .capsule)
+                                }
+                            }
+                            .contentShape(Capsule())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier(accessibilityID(option))
+                }
+            }
+            .padding(.horizontal, 7)
+            .padding(.vertical, 4)
+        }
+        .background {
+            Capsule()
+                .fill(.clear)
+                .glassEffect(.regular, in: .capsule)
+        }
+        .overlay {
+            Capsule().strokeBorder(Color.primary.opacity(0.06), lineWidth: 0.7)
+        }
+    }
+}
+
+
 struct DYMineScreen: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.appTheme) private var theme
@@ -2262,46 +2317,22 @@ struct DYMineScreen: View {
                 .accessibilityIdentifier("douyin.mine.upload")
             }
 
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 6) {
-                    ForEach(DYListKind.allCases) { k in
-                        Button { kind = k } label: {
-                            Text(k.title)
-                                .font(.subheadline.weight(kind == k ? .semibold : .medium))
-                                .foregroundStyle(Color.primary.opacity(kind == k ? 1 : 0.65))
-                                .frame(minWidth: 64, minHeight: 42)
-                                .background {
-                                    if kind == k {
-                                        Capsule()
-                                            .fill(.clear)
-                                            .glassEffect(.regular.interactive(), in: .capsule)
-                                    }
-                                }
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityIdentifier("douyin.mine.\(k.rawValue)")
-                    }
-                }
-                .padding(.horizontal, 12)
-            }
-            .padding(.bottom, 10)
+            DYMineGlassPicker(selection: $kind,
+                               options: DYListKind.allCases,
+                               slotWidth: 76,
+                               title: { $0.title },
+                               accessibilityID: { "douyin.mine.\($0.rawValue)" })
+                .padding(.horizontal, 16)
+                .padding(.bottom, 10)
 
             if kind == .collect && !managing {
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 8) {
-                        ForEach(DYCollectSub.allCases) { c in
-                            Button { collectSub = c } label: {
-                                Text(c.title).font(.caption.weight(collectSub == c ? .semibold : .regular))
-                                    .padding(.horizontal, 12).padding(.vertical, 6)
-                                    .background(Capsule().fill(Color.primary.opacity(collectSub == c ? 0.16 : 0.06)))
-                            }
-                            .buttonStyle(.plain)
-                            .accessibilityIdentifier("douyin.mine.collect.\(c.rawValue)")
-                        }
-                    }
+                DYMineGlassPicker(selection: $collectSub,
+                                  options: DYCollectSub.allCases,
+                                  slotWidth: 82,
+                                  title: { $0.title },
+                                  accessibilityID: { "douyin.mine.collect.\($0.rawValue)" })
                     .padding(.horizontal, 16)
-                }
-                .padding(.bottom, 6)
+                    .padding(.bottom, 6)
             }
 
             if (kind.supportsBatch && !(kind == .collect && collectSub != .video)) || kind == .history || manageMsg != nil {

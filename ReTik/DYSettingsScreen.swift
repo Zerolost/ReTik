@@ -212,7 +212,7 @@ struct DDAboutScreen: View {
                     DDSettingRow(icon: "sparkles", tint: .purple, title: "本版更新内容") { link }
                 }
                 .accessibilityIdentifier("douyin.about.notes")
-                Button { openURL(DDUpdateChecker.lcSignImportURL(for: DDUpdateChecker.ipaURL(for: DDUpdateChecker.currentVersion))) } label: {
+                Button { openURL(DDUpdateChecker.lcSignImportURL(for: DDUpdateChecker.latestIPAURL)) } label: {
                     DDSettingRow(icon: "arrow.down.circle.fill", tint: .blue, title: "用 LCSign 更新",
                                  subtitle: "直接唤起 LCSign 导入 ReTik") { link }
                 }

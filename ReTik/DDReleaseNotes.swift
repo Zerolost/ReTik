@@ -96,7 +96,7 @@ struct DDReleaseNotesSheet: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 10) {
                     if case .update = mode {
-                        Text("新版本 \(version)（当前 \(DDUpdateChecker.currentVersion)）。在 LCSign 中导入并签名安装新版本。")
+                        Text("新版本 \(version)（当前 \(DDUpdateChecker.currentVersion)）。点击更新会直接打开 LCSign 并导入 ReTik.ipa；若未安装 LCSign，请先安装 LCSign。")
                             .font(.subheadline).foregroundStyle(.secondary)
                             .padding(.bottom, 4)
                     }

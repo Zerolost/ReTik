@@ -18,10 +18,12 @@ enum DDUpdateChecker {
 
     static let dismissedKey = "retik_dismissed_update_v1"
 
-    static let updatePage = URL(string: "https://www.sign.lc/install")!
-
     static func ipaURL(for version: String) -> URL {
         URL(string: "https://github.com/\(repo)/releases/download/v\(version)/ReTik.ipa")!
+    }
+
+    static var latestIPAURL: URL {
+        URL(string: "https://github.com/\(repo)/releases/latest/download/ReTik.ipa")!
     }
 
     static func lcSignImportURL(for ipa: URL) -> URL {

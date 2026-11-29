@@ -1388,6 +1388,15 @@ private let ddLiveCategories: [DYLiveCategory] = [
     .init(id: "exercise", name: "运动", kind: .partition(.init(id: "108", type: "4", name: "运动"))),
 ]
 
+private enum DYLiveCategoryChrome {
+    static let expansionAnimation = Animation.spring(response: 0.36, dampingFraction: 0.86)
+    static let panelTransition = AnyTransition.move(edge: .trailing).combined(with: .opacity)
+    static let panelHorizontalPadding: CGFloat = 10
+    static let panelVerticalPadding: CGFloat = 8
+    static let chipHeight: CGFloat = 36
+    static let chipHorizontalPadding: CGFloat = 14
+}
+
 @available(iOS 27.1, *)
 private func dyLiveHingeStatus(_ hinge: DeviceHinge?) -> DYLiveHingeStatus {
     guard let hinge else { return .unsupported }
@@ -1603,8 +1612,10 @@ struct DYLiveFeed: View {
                             discoverBar
                                 .padding(.trailing, chrome.trailing)
                         } else if followStripExpanded {
-
                             railFollowDismiss
+                                .padding(.trailing, chrome.trailing)
+                        } else if showDiscover {
+                            discoverBar
                                 .padding(.trailing, chrome.trailing)
                         }
                         if followStripExpanded, (!classicPreviewChrome || !model.followLive.isEmpty) {
@@ -1618,11 +1629,6 @@ struct DYLiveFeed: View {
                             .padding(.top, 10)
                             .padding(.trailing, chrome.stripTrailing)
                             .transition(.opacity.combined(with: .move(edge: .top)))
-                        }
-                        if showDiscover {
-                            discoverPanel
-                                .padding(.trailing, chrome.trailing)
-                                .transition(.opacity.combined(with: .move(edge: .top)))
                         }
                     }
                     .padding(.leading, chrome.leading)
@@ -1953,8 +1959,13 @@ struct DYLiveFeed: View {
 
     private var discoverBar: some View {
         HStack(spacing: 8) {
+            if showDiscover {
+                discoverPanel
+                    .frame(maxWidth: .infinity, alignment: .trailing)
+                    .transition(.move(edge: .trailing).combined(with: .opacity))
+            }
             Button {
-                withAnimation(.easeInOut(duration: 0.2)) { showDiscover.toggle() }
+                withAnimation(DYLiveCategoryChrome.expansionAnimation) { showDiscover.toggle() }
             } label: {
                 Image(systemName: showDiscover ? "xmark" : "square.grid.2x2")
                     .font(.subheadline.weight(.semibold))
@@ -1966,33 +1977,25 @@ struct DYLiveFeed: View {
             .foregroundStyle(.primary).buttonStyle(.plain)
             .accessibilityLabel(showDiscover ? "收起" : "发现更多")
             .accessibilityIdentifier("live.discover")
-            if !model.followLive.isEmpty { followLiveButton }
-            Spacer(minLength: 0)
+            if !showDiscover, !model.followLive.isEmpty { followLiveButton }
         }
+        .frame(maxWidth: .infinity, alignment: .trailing)
+        .animation(DYLiveCategoryChrome.expansionAnimation, value: showDiscover)
     }
 
     private var discoverPanel: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            if !classicPreviewChrome {
-                Button {
-                    withAnimation(.easeInOut(duration: 0.2)) { showDiscover = false }
-                } label: {
-                    Text("关闭")
-                        .font(.subheadline.weight(.medium))
-                        .frame(minWidth: 44, minHeight: 44)
-                }
-                .buttonStyle(.plain)
-                .foregroundStyle(foreground)
-                .accessibilityIdentifier("live.discover.close")
-            }
+        VStack(alignment: .trailing, spacing: 8) {
             categoryStrip
             if let categoryHint {
                 Text(categoryHint).font(.caption)
                     .foregroundStyle(theme.media.onMediaSecondary.color(for: scheme))
             }
         }
-        .padding(.top, classicPreviewChrome ? 14 : 0)
-        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, DYLiveCategoryChrome.panelHorizontalPadding)
+        .padding(.vertical, DYLiveCategoryChrome.panelVerticalPadding)
+        .background(.clear)
+        .glassEffect(.regular, in: .capsule)
+        .frame(maxWidth: .infinity, alignment: .trailing)
     }
 
 
@@ -2835,7 +2838,7 @@ enum DYLiveLayoutToggle {
 
     static func returnTopInset(paneMinY: CGFloat, compact: Bool, statusHidden: Bool = false) -> CGFloat {
         if paneMinY > 24 { return 12 }
-        if statusHidden { return 16 }
+        if statusHidden { return compact ? 64 : 70 }
         return compact ? 64 : 70
     }
 

@@ -4,10 +4,12 @@ on:
   push:
     branches:
       - main
+    tags:
+      - "v*"
   workflow_dispatch:
 
 permissions:
-  contents: read
+  contents: write
 
 concurrency:
   group: unsigned-ipa-${{ github.workflow }}-${{ github.ref }}
@@ -52,7 +54,23 @@ jobs:
         with:
           name: ReTik-unsigned-ipa-${{ github.sha }}
           path: |
-            ${{ runner.temp }}/unsigned-ipa
+            ${{ runner.temp }}/unsigned-ipa/*.ipa
+            ${{ runner.temp }}/unsigned-ipa/*.ipa.sha256
+          if-no-files-found: error
+          retention-days: 14
 
-
-
+      - name: Publish tagged release
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+          IPA_DIR: ${{ runner.temp }}/unsigned-ipa
+        run: |
+          set -euo pipefail
+          ipa=$(find "$IPA_DIR" -name '*.ipa' -type f | head -1)
+          hash="$ipa.sha256"
+          cp "$ipa" "$IPA_DIR/ReTik.ipa"
+          cp "$hash" "$IPA_DIR/ReTik.ipa.sha256"
+          gh release create "$TAG" "$IPA_DIR/ReTik.ipa" "$IPA_DIR/ReTik.ipa.sha256" \
+            --title "ReTik $TAG" \
+            --notes-file "docs/releases/$TAG.md"
