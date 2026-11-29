@@ -2392,6 +2392,7 @@ struct DYUpstreamFeedScreen: DYRecommendFeedHost {
             }
             .onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).maxY } action: { pickerBottom = $0 }
             DYTopProfileButton(avatar: myUser?.avatar.flatMap(URL.init(string:))) { showMine = true }
+            DYTopSettingsButton { showSettings = true }
         }
         .fixedSize()
         .themeShadow(.mediaLabel)
@@ -2918,6 +2919,25 @@ private struct DYChannelPicker: View {
         }
         .accessibilityElement(children: .contain)
         .accessibilityLabel("频道")
+    }
+}
+
+private struct DYTopSettingsButton: View {
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: "gearshape.fill")
+                .font(.system(size: 16, weight: .semibold))
+                .foregroundStyle(.white)
+                .frame(width: 44, height: 44)
+                .contentShape(Circle())
+                .glassEffect(.regular.interactive(), in: .circle)
+                .environment(\.colorScheme, .dark)
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("设置")
+        .accessibilityIdentifier("douyin.settings.top")
     }
 }
 
@@ -3916,6 +3936,7 @@ struct DYClassicFeedScreen: DYRecommendFeedHost {
         HStack(spacing: 16) {
             headerSearch
             DYTopProfileButton(avatar: nil) { showMine = true }
+            DYTopSettingsButton { showSettings = true }
         }
     }
 
