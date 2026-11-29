@@ -18,7 +18,7 @@ ReTik 是一个独立维护的开源项目，提供推荐、关注、直播、�
 
 ## 致谢
 
-ReTik 的基础工程和部分设计思路来自 [DuoDuo](https://github.com/81199000/DouDuo)。感谢 DuoDuo 贡献者对 SwiftUI 播放、折叠屏布局和抖音接口适配的探索。ReTik 在独立仓库中继续维护，并保留上游许可证与第三方代码声明。
+ReTik 是基于 DuoDuo 独立发展的项目。感谢 DuoDuo 贡献者对 SwiftUI 播放、折叠屏布局和接口适配的探索。
 
 ## 许可证
 

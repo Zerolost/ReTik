@@ -24,7 +24,7 @@ final class DYAccountStore: ObservableObject {
 
     private static let listKey = "retik_accounts_v1"
     private static let currentKey = "retik_account_current_v1"
-    private static let service = "com.zerolost.retik.accounts"
+    private static let service = "app.retik.ios.accounts"
 
     init() {
         if let d = UserDefaults.standard.data(forKey: Self.listKey),

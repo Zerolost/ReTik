@@ -1,6 +1,6 @@
 name: ReTik
 options:
-  bundleIdPrefix: com.zerolost
+  bundleIdPrefix: app.retik
   deploymentTarget:
     iOS: "26.0"
   createIntermediateGroups: true
@@ -26,7 +26,7 @@ targets:
       - package: VLCKitSPM
     settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: com.zerolost.retik
+        PRODUCT_BUNDLE_IDENTIFIER: app.retik.ios
         PRODUCT_NAME: ReTik
 
         SWIFT_OBJC_BRIDGING_HEADER: ReTik/ReTik-Bridging-Header.h
@@ -65,7 +65,7 @@ targets:
       - target: ReTik
     settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: com.zerolost.retik.uitests
+        PRODUCT_BUNDLE_IDENTIFIER: app.retik.ios.uitests
         GENERATE_INFOPLIST_FILE: YES
         TEST_TARGET_NAME: ReTik
   ReTikVideoFitTests:
@@ -79,7 +79,7 @@ targets:
       - path: ReTikTests
     settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: com.zerolost.retik.videofit.tests
+        PRODUCT_BUNDLE_IDENTIFIER: app.retik.ios.videofit.tests
         GENERATE_INFOPLIST_FILE: YES
 schemes:
   ReTik:

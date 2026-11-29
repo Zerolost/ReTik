@@ -921,7 +921,7 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				PRODUCT_BUNDLE_IDENTIFIER = com.zerolost.retik;
+				PRODUCT_BUNDLE_IDENTIFIER = app.retik.ios;
 				PRODUCT_NAME = ReTik;
 				SDKROOT = iphoneos;
 				SWIFT_OBJC_BRIDGING_HEADER = "ReTik/ReTik-Bridging-Header.h";
@@ -939,7 +939,7 @@
 					"@executable_path/Frameworks",
 					"@loader_path/Frameworks",
 				);
-				PRODUCT_BUNDLE_IDENTIFIER = com.zerolost.retik.videofit.tests;
+				PRODUCT_BUNDLE_IDENTIFIER = app.retik.ios.videofit.tests;
 				SDKROOT = iphoneos;
 				TARGETED_DEVICE_FAMILY = "1,2";
 			};
@@ -968,7 +968,7 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				PRODUCT_BUNDLE_IDENTIFIER = com.zerolost.retik;
+				PRODUCT_BUNDLE_IDENTIFIER = app.retik.ios;
 				PRODUCT_NAME = ReTik;
 				SDKROOT = iphoneos;
 				SWIFT_OBJC_BRIDGING_HEADER = "ReTik/ReTik-Bridging-Header.h";
@@ -986,7 +986,7 @@
 					"@executable_path/Frameworks",
 					"@loader_path/Frameworks",
 				);
-				PRODUCT_BUNDLE_IDENTIFIER = com.zerolost.retik.uitests;
+				PRODUCT_BUNDLE_IDENTIFIER = app.retik.ios.uitests;
 				SDKROOT = iphoneos;
 				TARGETED_DEVICE_FAMILY = "1,2";
 				TEST_TARGET_NAME = ReTik;
@@ -1064,7 +1064,7 @@
 					"@executable_path/Frameworks",
 					"@loader_path/Frameworks",
 				);
-				PRODUCT_BUNDLE_IDENTIFIER = com.zerolost.retik.uitests;
+				PRODUCT_BUNDLE_IDENTIFIER = app.retik.ios.uitests;
 				SDKROOT = iphoneos;
 				TARGETED_DEVICE_FAMILY = "1,2";
 				TEST_TARGET_NAME = ReTik;
@@ -1081,7 +1081,7 @@
 					"@executable_path/Frameworks",
 					"@loader_path/Frameworks",
 				);
-				PRODUCT_BUNDLE_IDENTIFIER = com.zerolost.retik.videofit.tests;
+				PRODUCT_BUNDLE_IDENTIFIER = app.retik.ios.videofit.tests;
 				SDKROOT = iphoneos;
 				TARGETED_DEVICE_FAMILY = "1,2";
 			};

@@ -229,7 +229,7 @@ struct DDAboutScreen: View {
                 .accessibilityIdentifier("retik.lcsign.update")
                 Button { openURL(DDUpdateChecker.repoURL) } label: {
                     DDSettingRow(icon: "chevron.left.forwardslash.chevron.right", tint: Color(white: 0.32), title: "ReTik 开源仓库",
-                                 subtitle: DDUpdateChecker.repo) { link }
+                                 subtitle: "GitHub") { link }
                 }
                 .accessibilityIdentifier("douyin.about")
             } header: { Text("版本") }
