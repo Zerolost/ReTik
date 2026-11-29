@@ -36,11 +36,6 @@ ReTik 是一个独立维护的开源项目，提供推荐、关注、直播、�
 
 ReTik 的“关于”页和新版本提示提供相同的更新菜单：选择 LCSign、易能签，或直接下载 IPA。
 
-| App | ReTik 使用的链接 |
-| --- | --- | --- |
-| LCSign | 现有 `loadcontroller://import` 导入链接 | 
-| 易能签 EnSign | `enq-app://install/` 加完整 HTTPS IPA 地址 | 
-
 ## 构建
 
 最低运行版本为 iOS 26.0；构建需要 Xcode 27。在 macOS 上从仓库根目录执行以下命令，可复现 CI 的设备归档和未签名 IPA 打包流程：
