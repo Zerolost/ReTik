@@ -71,7 +71,7 @@ swiftc -frontend -parse ReTik/UpdateLinks.swift ReTik/UpdateChecker.swift ReTik/
 git diff --check
 ```
 
-## 已知限制
+## 声明
 
 - ReTik 是非官方第三方客户端，与抖音/字节跳动无隶属关系；网页接口属于上游实现，可能随时变化或暂时不可用。
 - 网络、账号登录状态和上游策略会影响具体功能；仓库版本说明记录已知变动和修复。
