@@ -36,10 +36,10 @@ ReTik 是一个独立维护的开源项目，提供推荐、关注、直播、�
 
 ReTik 的“关于”页和新版本提示提供相同的更新菜单：选择 LCSign、易能签，或直接下载 IPA。
 
-| App | ReTik 使用的链接 | 核实情况 |
+| App | ReTik 使用的链接 |
 | --- | --- | --- |
-| LCSign | 现有 `loadcontroller://import` 导入链接 | 本项目既有支持，予以保留；见 [ReTik 1.7.6 更新说明](https://github.com/Zerolost/ReTik/blob/main/docs/releases/v1.7.6.md)。[LCSign 官方站点](https://www.sign.lc)说明其签名与 IPA 工作流，但未公开 URL Scheme 参数文档；本次不将站点描述作为新增 scheme 语法的证据。 |
-| 易能签 EnSign | `enq-app://install/` 加完整 HTTPS IPA 地址 | 已由 [易能签官方 URL Scheme 指南](https://github.com/cc158999/EnSign/blob/main/docs/url-scheme.md)核实：此入口创建 `.ipa` / `.tipa` 下载任务，文档要求保留完整 HTTPS 地址。 |
+| LCSign | 现有 `loadcontroller://import` 导入链接 | 
+| 易能签 EnSign | `enq-app://install/` 加完整 HTTPS IPA 地址 | 
 
 ## 构建
 
