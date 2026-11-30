@@ -2112,10 +2112,10 @@ struct FlowLayout: Layout {
 
 
 
-private struct DYLiquidGlassFramePreferenceKey<ID: Hashable>: PreferenceKey {
-    static var defaultValue: [ID: CGRect] = [:]
+private struct DYLiquidGlassFramePreferenceKey: PreferenceKey {
+    static let defaultValue: [AnyHashable: CGRect] = [:]
 
-    static func reduce(value: inout [ID: CGRect], nextValue: () -> [ID: CGRect]) {
+    static func reduce(value: inout [AnyHashable: CGRect], nextValue: () -> [AnyHashable: CGRect]) {
         value.merge(nextValue(), uniquingKeysWith: { _, new in new })
     }
 }
@@ -2141,7 +2141,7 @@ private struct DYLiquidGlassSegmentedPicker<Option: Identifiable>: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Namespace private var selectionNamespace
     @State private var visualID: Option.ID
-    @State private var itemFrames: [Option.ID: CGRect] = [:]
+    @State private var itemFrames: [AnyHashable: CGRect] = [:]
     @State private var scrubCenter: CGFloat?
     @State private var scrubAnchorOffset: CGFloat = 0
     @State private var isScrubbing = false
@@ -2204,7 +2204,7 @@ private struct DYLiquidGlassSegmentedPicker<Option: Identifiable>: View {
         .coordinateSpace(name: coordinateSpaceName)
         .contentShape(Capsule())
         .simultaneousGesture(scrubGesture)
-        .onPreferenceChange(DYLiquidGlassFramePreferenceKey<Option.ID>.self) { itemFrames = $0 }
+        .onPreferenceChange(DYLiquidGlassFramePreferenceKey.self) { itemFrames = $0 }
         .onAppear { syncVisualSelection() }
         .onChange(of: selectedID) { _, newID in externalSelectionChanged(newID) }
         .onChange(of: optionIDs) { _, _ in syncVisualSelection() }
@@ -2229,8 +2229,8 @@ private struct DYLiquidGlassSegmentedPicker<Option: Identifiable>: View {
         .background {
             GeometryReader { geometry in
                 Color.clear.preference(
-                    key: DYLiquidGlassFramePreferenceKey<Option.ID>.self,
-                    value: [option.id: geometry.frame(in: .named(coordinateSpaceName))]
+                    key: DYLiquidGlassFramePreferenceKey.self,
+                    value: [AnyHashable(option.id): geometry.frame(in: .named(coordinateSpaceName))]
                 )
             }
         }
@@ -2288,14 +2288,14 @@ private struct DYLiquidGlassSegmentedPicker<Option: Identifiable>: View {
         if isScrubbing, let scrubCenter {
             return interpolatedGeometry(at: scrubCenter)
         }
-        guard let frame = itemFrames[visualID] ?? itemFrames[selectedID] else { return nil }
+        guard let frame = itemFrames[AnyHashable(visualID)] ?? itemFrames[AnyHashable(selectedID)] else { return nil }
         return DYLiquidGlassSelectionGeometry(center: frame.midX, midY: frame.midY,
                                                width: frame.width, height: frame.height)
     }
 
     private func interpolatedGeometry(at center: CGFloat) -> DYLiquidGlassSelectionGeometry? {
         let measured = options.compactMap { option -> (CGRect, CGFloat)? in
-            guard let frame = itemFrames[option.id] else { return nil }
+            guard let frame = itemFrames[AnyHashable(option.id)] else { return nil }
             return (frame, frame.midX)
         }.sorted { $0.1 < $1.1 }
         guard let first = measured.first, let last = measured.last else { return nil }
@@ -2323,7 +2323,7 @@ private struct DYLiquidGlassSegmentedPicker<Option: Identifiable>: View {
     }
 
     private func labelProgress(for id: Option.ID) -> Double {
-        guard let frame = itemFrames[id], let geometry = selectionGeometry else {
+        guard let frame = itemFrames[AnyHashable(id)], let geometry = selectionGeometry else {
             return visualID == id ? 1 : 0
         }
         let influence = max(frame.width * 1.2, 1)
@@ -2332,7 +2332,7 @@ private struct DYLiquidGlassSegmentedPicker<Option: Identifiable>: View {
 
     private func nearestOption(to center: CGFloat) -> Option? {
         let measured = options.compactMap { option -> (Option, CGRect)? in
-            guard let frame = itemFrames[option.id] else { return nil }
+            guard let frame = itemFrames[AnyHashable(option.id)] else { return nil }
             return (option, frame)
         }
         return measured.min { abs($0.1.midX - center) < abs($1.1.midX - center) }?.0
