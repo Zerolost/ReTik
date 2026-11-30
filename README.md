@@ -25,7 +25,7 @@ ReTik 是一个独立维护的开源项目，提供推荐、关注、直播、�
 - Duo 折叠屏与 iPad 布局
 - 本地视频缓存、离线播放和播放进度恢复
 - 多种播放工具栏和主题模式
-- 在 App 内打开 [LCSign](loadcontroller://import?url=https%3A%2F%2Fgithub.com%2FZerolost%2FReTik%2Freleases%2Fdownload%2Fv1.7.6%2FReTik.ipa&name=ReTik.ipa) 完成签名与更新
+- 在 App 内打开 [LCSign](loadcontroller://import?url=https%3A%2F%2Fgithub.com%2FZerolost%2FReTik%2Freleases%2Fdownload%2Fv1.7.7%2FReTik.ipa&name=ReTik.ipa) 完成签名与更新
 - 新版更新菜单也支持易能签导入，或直接下载 IPA 手动签名
 
 ## 获取与安装
