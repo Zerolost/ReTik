@@ -30,14 +30,14 @@ ReTik 是一个独立维护的开源项目，提供推荐、关注、直播、�
 
 ## 获取与安装
 
-从 [GitHub Releases](https://github.com/Zerolost/ReTik/releases) 查看版本说明和可用安装包。
-安装包是否已签名以对应版本说明为准；未签名 IPA 需要先导入签名工具，使用自己的证书签名后再安装。
-也可以按下方构建步骤从源码生成 iOS App，并使用 Xcode 选择开发团队进行签名安装。
-可使用 [LCSign](https://www.sign.lc/install) 导入 IPA、配置签名并安装到设备。
+从 [GitHub Releases](https://github.com/Zerolost/ReTik/releases) 查看版本说明和可用安装包。  
+安装包是否已签名以对应版本说明为准；未签名 IPA 需要先导入签名工具，使用自己的证书签名后再安装。  
+也可以按下方构建步骤从源码生成 iOS App，并使用 Xcode 选择开发团队进行签名安装。  
+可使用 [LCSign](https://www.sign.lc/install) 导入 IPA、配置签名并安装到设备。  
 
 ## 签名 App 导入与更新
 
-ReTik 的“关于”页和新版本提示提供相同的更新菜单：选择 LCSign、易能签，或直接下载 IPA。远程导入链接交由 iOS 打开；如果 `UIApplication.open` 的完成回调报告 URL 未能打开，ReTik 会尝试打开 IPA 下载地址。该回调只反映系统是否处理了打开请求，不代表目标签名 App 已成功下载或导入；如果目标 App 已打开但未完成导入，请从菜单选择“下载 IPA”，再在 iOS“文件”中使用系统分享导入。当前实现不调用 `canOpenURL`，因此不需要为这些 scheme 添加 `LSApplicationQueriesSchemes` 查询白名单。
+ReTik 的“关于”页和新版本提示提供相同的更新菜单：选择 LCSign、易能签，或直接下载 IPA。
 
 ## 构建
 
