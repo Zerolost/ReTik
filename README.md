@@ -30,24 +30,18 @@ ReTik 是一个独立维护的开源项目，提供推荐、关注、直播、�
 
 ## 获取与安装
 
-从 [GitHub Releases](https://github.com/Zerolost/ReTik/releases) 查看版本说明和可用安装包。安装包是否已签名以对应版本说明为准；未签名 IPA 需要先导入签名工具，使用自己的证书签名后再安装。也可以按下方构建步骤从源码生成 iOS App，并使用 Xcode 选择开发团队进行签名安装。可使用 [LCSign](https://www.sign.lc/install) 导入 IPA、配置签名并安装到设备。
+从 [GitHub Releases](https://github.com/Zerolost/ReTik/releases) 查看版本说明和可用安装包。
+安装包是否已签名以对应版本说明为准；未签名 IPA 需要先导入签名工具，使用自己的证书签名后再安装。
+也可以按下方构建步骤从源码生成 iOS App，并使用 Xcode 选择开发团队进行签名安装。
+可使用 [LCSign](https://www.sign.lc/install) 导入 IPA、配置签名并安装到设备。
 
 ## 签名 App 导入与更新
 
 ReTik 的“关于”页和新版本提示提供相同的更新菜单：选择 LCSign、易能签，或直接下载 IPA。远程导入链接交由 iOS 打开；如果 `UIApplication.open` 的完成回调报告 URL 未能打开，ReTik 会尝试打开 IPA 下载地址。该回调只反映系统是否处理了打开请求，不代表目标签名 App 已成功下载或导入；如果目标 App 已打开但未完成导入，请从菜单选择“下载 IPA”，再在 iOS“文件”中使用系统分享导入。当前实现不调用 `canOpenURL`，因此不需要为这些 scheme 添加 `LSApplicationQueriesSchemes` 查询白名单。
 
-| App | ReTik 使用的链接 | 核实情况 |
-| --- | --- | --- |
-| LCSign | 现有 `loadcontroller://import` 导入链接 | 本项目既有支持，予以保留；见 [ReTik 1.7.6 更新说明](https://github.com/Zerolost/ReTik/blob/main/docs/releases/v1.7.6.md)。[LCSign 官方站点](https://www.sign.lc)介绍其签名与 IPA 工作流，但未公开 URL Scheme 参数文档；本次不将站点描述作为新增 scheme 语法的证据。 |
-| 易能签 EnSign | `enq-app://install/` 加完整 HTTPS IPA 地址 | 已由 [易能签官方 URL Scheme 指南](https://github.com/cc158999/EnSign/blob/main/docs/url-scheme.md)核实：此入口创建 `.ipa` / `.tipa` 下载任务，文档要求保留完整 HTTPS 地址。 |
-| 全能签 | 未接入 | [全能签官网](https://sign.drnrt8.cn/)介绍其 iOS 签名服务，但未找到可核实的官方文档或官方项目，证明某个 scheme 能直接下载并导入远程 IPA。仅有 scheme 注册或社区猜测不足以证明导入能力，因此不拼接链接。 |
-| 轻松签（ESign） | 未接入 | [轻松签官网](https://sign.heilifun.com/)介绍其 iOS 签名服务，但未找到可核实的一手公开文档，证明其支持通过外部 scheme 下载并导入远程 IPA；不根据应用名、唤起 scheme 或非官方教程推测。 |
-
-如果签名工具未安装，请使用菜单中的“下载 IPA”；之后可在 Safari 下载列表或“文件”中继续手动导入。第三方 App 是否安装、是否注册相应 scheme，以及其后续签名和安装是否成功，均由 iOS 和该 App 决定。
-
 ## 构建
 
-最低运行版本为 iOS 26.0；构建需要 Xcode 27（提供本项目使用的 iOS 27.1 API 的 SDK），与[归档工作流](.github/workflows/ipa.yml)的 `xcode-27` runner 一致。在 macOS 上从仓库根目录执行以下命令，可复现 CI 的设备归档和未签名 IPA 打包流程：
+最低运行版本为 iOS 26.0；构建需要 Xcode 27。在 macOS 上从仓库根目录执行以下命令，可复现 CI 的设备归档和未签名 IPA 打包流程：
 
 ```sh
 set -euo pipefail
@@ -70,11 +64,9 @@ python3 scripts/package_unsigned.py \
   "$BUILD_DIR/unsigned-ipa"
 ```
 
-第一步会准备必须的 VLCKit 二进制；最后一步输出未签名设备 IPA 和校验文件。该产物不能直接安装到设备，需先由签名工具使用有效证书签名。Xcode 直接在设备运行还需有效开发团队、配置文件和设备授权。仓库已包含 `ReTik.xcodeproj`，只有修改 `project.yml` 后才需使用 XcodeGen 重新生成工程。
-
 ## 校验
 
-在有 Swift 工具链的环境中，可执行签名链接回归测试。
+在有 Swift 工具链的环境中，可执行签名链接测试。
 
 ```sh
 python3 scripts/test_update_signer_links.py
