@@ -13,7 +13,7 @@ enum DYChatComposerBridge {
     enum Action: String { case attachment, emoji, send }
     enum EditFailure: String, Error {
         case conversationChanged, editorUnavailable, draftChanged, mappingUnavailable, writeRejected, writeNotConfirmed, bridgeUnavailable
-        case sendUnavailable, sendUnconfirmed
+        case actionUnavailable, sendUnavailable, sendUnconfirmed
     }
 
     static func read(_ web: WKWebView, id: String, height: CGFloat, bottom: CGFloat) async throws -> Snapshot {
@@ -42,20 +42,40 @@ enum DYChatComposerBridge {
     }
 
     static let helpersJS = #"""
-    const failure=code=>typeof isDraftWrite==='undefined'?null:code;
+    const failure=code=>code;
     if (window.__ddNativeChatID !== id) return failure('conversationChanged');
-    const row = document.querySelector('[class*="messageMsgInputinputRow"]');
+    const row = [...document.querySelectorAll('[class*="messageMsgInputinputRow"], [class*="messageMsgInputinputrow"]')].find(e=>e.querySelector('[contenteditable]'));
     const element = row?.querySelector('[contenteditable]');
     let fiber = element?.[Object.keys(element).find(k=>k.startsWith('__reactFiber'))], editor;
     for (let i=0;fiber && i<8;i++,fiber=fiber.return) {
       if (fiber.memoizedProps?.editor) {editor=fiber.memoizedProps.editor;break;}
     }
-    if (!editor || typeof editor.getContentState !== 'function' || typeof editor.getText !== 'function') return failure('editorUnavailable');
+    if (!row || !editor || typeof editor.getContentState !== 'function' || typeof editor.getText !== 'function') return failure('editorUnavailable');
     const state=editor.getContentState(), zone=state.getZoneState('0');
     if (!zone || typeof state.replaceText !== 'function' || typeof zone.offsetToPoint !== 'function') return failure('editorUnavailable');
     const rawText=()=>editor.getText().replace(/\n$/, '');
-    const actions=()=>row.querySelector('[class*="messageMsgInputinputAction"]');
-    const sendButton=()=>actions()?.querySelector('.e2e-send-msg-btn');
+    const actionRoots=()=>[...row.querySelectorAll('[class*="messageMsgInputinputAction"], [class*="messageMsgInputAction"], [class*="inputAction"]')];
+    const textOf=e=>[e?.getAttribute?.('aria-label'),e?.getAttribute?.('title'),e?.getAttribute?.('data-e2e'),e?.getAttribute?.('data-testid'),e?.textContent].filter(Boolean).join(' ').toLowerCase();
+    const classOf=e=>String(e?.className||'').toLowerCase();
+    const disabled=e=>!!(e?.disabled || e?.getAttribute?.('aria-disabled')==='true');
+    const hidden=e=>{if(!e?.isConnected)return true;const s=getComputedStyle(e);return s.display==='none'||s.visibility==='hidden';};
+    const usable=e=>!!e&&!disabled(e)&&!hidden(e);
+    const nodes=root=>[root,...root.querySelectorAll('*')];
+    const clickable=e=>{for(let n=e,depth=0;n&&depth<5&&n!==row;n=n.parentElement,depth++)if(n.matches?.('button,[role="button"],input')||props(n)?.onClick||props(n)?.onMouseDown)return n;return e;};
+    const candidates=()=>actionRoots().flatMap(nodes);
+    const byText=(needles)=>candidates().find(e=>usable(e)&&needles.some(n=>textOf(e).includes(n)));
+    const byClass=(needles)=>candidates().find(e=>usable(e)&&needles.some(n=>classOf(e).includes(n)));
+    const actions=()=>actionRoots()[0]||row;
+    const sendButton=()=>{
+      const exact=row.querySelector('.e2e-send-msg-btn');
+      return usable(exact)?exact:byText(['send','发送','发送消息','send-msg'])||byClass(['sendmsg','send-msg','messagesend']);
+    };
+    const pick=e=>{const c=e&&clickable(e);return usable(c)?c:null;};
+    const actionTarget=kind=>{
+      if(kind==='attachment') return pick(row.querySelector('.semi-upload-add')) || pick(byText(['attachment','upload','file','附件','文件','相册','图片'])) || pick(byClass(['upload','attachment','file']));
+      if(kind==='emoji') return pick(byText(['emoji','emoticon','expression','表情','颜文字'])) || pick(byClass(['emoji','emoticon','expression'])) || pick(row.querySelector('[class*="messageMsgInputiconAction"]'));
+      return null;
+    };
     const snapshot=()=>{
       if(window.__ddNativeChatID!==id || !element.isConnected) return null;
       const latestZone=editor.getContentState().getZoneState('0');
@@ -145,15 +165,15 @@ enum DYChatComposerBridge {
     """#
 
     static let actionJS = #"""
-    if(rawText()!==expected) return action==='send'?'sendUnavailable':null;
+    if(rawText()!==expected) return action==='send'?'sendUnavailable':'draftChanged';
     let target;
-    if(action==='attachment') target=actions()?.querySelector('.semi-upload-add');
-    if(action==='emoji') target=actions()?.querySelector('[class*="messageMsgInputiconAction"]');
+    if(action==='attachment') target=actionTarget('attachment');
+    if(action==='emoji') target=actionTarget('emoji');
     if(action==='send') {
       for(let attempt=0;attempt<=8;attempt++) {
         if(window.__ddNativeChatID!==id || !element.isConnected || rawText()!==expected) return 'sendUnavailable';
         target=sendButton();
-        if(target && !target.disabled && target.getAttribute('aria-disabled')!=='true' && Number(getComputedStyle(target).opacity)>0.5) {
+        if(target && usable(target)) {
           invoke(target);
           for(let confirmation=0;confirmation<=20;confirmation++) {
             if(window.__ddNativeChatID!==id || !element.isConnected) return 'sendUnconfirmed';
@@ -169,12 +189,12 @@ enum DYChatComposerBridge {
       }
       return 'sendUnavailable';
     }
-    if(!target) return null;
+    if(!target || !usable(target)) return 'actionUnavailable';
     if(action==='emoji') {
       const caret=Math.max(0,Math.min(start,expected.length));
       select(caret,Math.max(0,Math.min(length,expected.length-caret)));
     }
-    invoke(target);
+    if(!invoke(target)) return 'actionUnavailable';
     return snapshot();
     """#
 }

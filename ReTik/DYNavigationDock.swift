@@ -173,6 +173,7 @@ struct DYNativeVideoActions: View {
                 .frame(width: 44, height: 44)
                 .contentShape(Rectangle())
         }
+        .buttonStyle(LiquidGlassInteractiveButtonStyle(isSelected: isClean))
         .accessibilityLabel(isClean ? "退出清屏" : "清屏")
         .accessibilityIdentifier("douyin.cleanScreen")
         .modifier(DYHoldBoostArea(control: actions?.boost))
@@ -184,6 +185,7 @@ struct DYNativeVideoActions: View {
             .foregroundStyle(.white)
             .frame(width: 44, height: 44)
             .contentShape(Rectangle())
+            .buttonStyle(LiquidGlassInteractiveButtonStyle())
             .accessibilityIdentifier(backIdentifier)
             .modifier(DYHoldBoostArea(control: actions?.boost))
     }
@@ -200,6 +202,7 @@ struct DYNativeVideoActions: View {
             if verticalEdge == nil, let onBack {
                 standaloneControls(onBack)
                     .buttonStyle(.plain)
+                    .buttonStyle(LiquidGlassInteractiveButtonStyle())
                     .glassEffect(.regular, in: .capsule)
                     .padding(.leading, 8)
                     .padding(.top, 8)

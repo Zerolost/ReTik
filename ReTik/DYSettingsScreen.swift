@@ -144,7 +144,9 @@ struct DYSettingsScreen: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("完成") { dismiss() }.accessibilityIdentifier("settings.done")
+                    Button("完成") { dismiss() }
+                        .buttonStyle(LiquidGlassInteractiveButtonStyle())
+                        .accessibilityIdentifier("settings.done")
                 }
             }
             .task { await loadCacheSize() }

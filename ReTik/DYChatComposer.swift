@@ -4,9 +4,16 @@ struct DYChatComposer: View {
     @ObservedObject var model: DYChatComposerModel
     var active: Bool
     @State private var focused = false
+    @State private var actionNotice: String?
 
     var body: some View {
         VStack(spacing: 8) {
+            if let notice = actionNotice {
+                Text(notice).font(.footnote).foregroundStyle(.secondary)
+                    .padding(.horizontal, 14).padding(.vertical, 8)
+                    .glassEffect(.regular, in: .capsule)
+                    .accessibilityIdentifier("douyin.messages.composer.actionStatus")
+            }
             if let error = model.error {
                 HStack(spacing: 12) {
                     Text(error)
@@ -67,15 +74,25 @@ struct DYChatComposer: View {
 
     private func action(_ action: DYChatComposerBridge.Action, label: String, image: String, size: CGFloat) -> some View {
         Button {
+            if !active { actionNotice = "输入框未连接，请重试"; return }
+            if model.working { actionNotice = "正在处理，请稍候"; return }
+            if action == .send && !model.canSend { actionNotice = "请输入消息"; return }
             if action != .send { focused = false }
-            Task { await model.perform(action) }
+            Task {
+                await model.perform(action)
+                if let message = model.error, action != .send {
+                    actionNotice = message
+                } else if action != .send {
+                    actionNotice = nil
+                }
+            }
         } label: {
             Image(image).resizable().scaledToFit().frame(width: size, height: size)
                 .frame(width: 40, height: 44).contentShape(.rect)
         }
         .buttonStyle(.plain)
+        .opacity(action == .send && !model.canSend ? 0.35 : 1)
         .accessibilityLabel(label)
         .accessibilityIdentifier("douyin.messages.composer." + action.rawValue)
-        .disabled(model.working || !active)
     }
 }

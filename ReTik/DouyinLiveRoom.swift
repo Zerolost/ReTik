@@ -1393,14 +1393,73 @@ private enum DYLiveCategoryChrome {
     static let followAnimation = Animation.spring(response: 0.38, dampingFraction: 0.78)
     static let panelHorizontalPadding: CGFloat = 10
     static let panelVerticalPadding: CGFloat = 10
+    static func animation(reduceMotion: Bool) -> Animation? { reduceMotion ? nil : expansionAnimation }
+    static func followMotion(reduceMotion: Bool) -> Animation? { reduceMotion ? nil : followAnimation }
+    static func staggered(index: Int, reduceMotion: Bool) -> Animation? {
+        guard !reduceMotion else { return nil }
+        return expansionAnimation.delay(Double(index) * 0.035)
+    }
 }
 
 private struct DYLiveFollowButtonStyle: ButtonStyle {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
             .scaleEffect(configuration.isPressed ? 0.94 : 1)
             .brightness(configuration.isPressed ? 0.06 : 0)
-            .animation(.spring(response: 0.24, dampingFraction: 0.58), value: configuration.isPressed)
+            .animation(reduceMotion ? nil : .spring(response: 0.24, dampingFraction: 0.58), value: configuration.isPressed)
+    }
+}
+
+private struct DYLiveLiquidMorphingBar<Content: View>: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    let expanded: Bool
+    let action: () -> Void
+    let accessibilityLabel: String
+    let accessibilityIdentifier: String
+    @ViewBuilder let content: () -> Content
+
+    init(expanded: Bool, accessibilityLabel: String, accessibilityIdentifier: String,
+         action: @escaping () -> Void, @ViewBuilder content: @escaping () -> Content) {
+        self.expanded = expanded
+        self.accessibilityLabel = accessibilityLabel
+        self.accessibilityIdentifier = accessibilityIdentifier
+        self.action = action
+        self.content = content
+    }
+
+    var body: some View {
+        HStack(spacing: 6) {
+            Button(action: action) {
+                Image(systemName: expanded ? "xmark" : "square.grid.2x2")
+                    .font(.subheadline.weight(.semibold))
+                    .frame(width: 36, height: 36)
+                    .ddMediaGlassCircle()
+                    .contentShape(Rectangle())
+            }
+            .foregroundStyle(.primary)
+            .buttonStyle(DYLiveFollowButtonStyle())
+            .accessibilityLabel(accessibilityLabel)
+            .accessibilityIdentifier(accessibilityIdentifier)
+
+            if expanded {
+                content()
+                    .transition(reduceMotion ? .opacity : .move(edge: .leading).combined(with: .opacity))
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+        }
+        .padding(4)
+        .frame(maxWidth: .infinity, minHeight: 52, maxHeight: 52, alignment: .leading)
+        .glassEffect(.regular.interactive(), in: .capsule)
+        .overlay {
+            Capsule().stroke(
+                LinearGradient(colors: [.white.opacity(0.46), .white.opacity(0.08), .white.opacity(0.32)],
+                               startPoint: .topLeading, endPoint: .bottomTrailing), lineWidth: 0.8)
+        }
+        .shadow(color: .black.opacity(0.28), radius: 10, y: 5)
+        .clipped()
+        .animation(DYLiveCategoryChrome.animation(reduceMotion: reduceMotion), value: expanded)
     }
 }
 
@@ -1517,6 +1576,7 @@ struct DYLiveFeed: View {
     @Environment(\.appTheme) private var theme
     @Environment(\.colorScheme) private var scheme
     @Environment(\.horizontalSizeClass) private var hSize
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let bridge: DouyinBridge
     @ObservedObject var model: DYLiveModel
     let onWeb: (URL) -> Void
@@ -1949,31 +2009,13 @@ struct DYLiveFeed: View {
 
 
     private var discoverBar: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 8) {
-                Button {
-                    withAnimation(DYLiveCategoryChrome.expansionAnimation) { showDiscover.toggle() }
-                } label: {
-                    Image(systemName: showDiscover ? "xmark" : "square.grid.2x2")
-                        .font(.subheadline.weight(.semibold))
-                        .frame(width: 36, height: 36)
-                        .ddMediaGlassCircle()
-                        .frame(width: DYLivePreviewChrome.minTapHeight, height: DYLivePreviewChrome.minTapHeight)
-                        .contentShape(Rectangle())
-                }
-                .foregroundStyle(.primary).buttonStyle(.plain)
-                .accessibilityLabel(showDiscover ? "收起" : "发现更多")
-                .accessibilityIdentifier("live.discover")
-
-                Spacer(minLength: 8)
-                if !model.followLive.isEmpty { followLiveButton }
+        HStack(spacing: 8) {
+            DYLiveLiquidMorphingBar(expanded: showDiscover, accessibilityLabel: showDiscover ? "收起" : "发现更多", accessibilityIdentifier: "live.discover", action: {
+                withAnimation(DYLiveCategoryChrome.expansionAnimation) { showDiscover.toggle() }
+            }) {
+                categoryStrip
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
-
-            if showDiscover {
-                discoverPanel
-                    .transition(.move(edge: .top).combined(with: .opacity))
-            }
+            if !model.followLive.isEmpty { followLiveButton }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .animation(DYLiveCategoryChrome.expansionAnimation, value: showDiscover)
@@ -1981,7 +2023,6 @@ struct DYLiveFeed: View {
 
     private var discoverPanel: some View {
         VStack(alignment: .leading, spacing: 10) {
-            categoryStrip
             if selectedCategory == "game", showGameZones {
                 gameZoneGrid
                     .transition(.move(edge: .top).combined(with: .opacity))
@@ -1999,29 +2040,27 @@ struct DYLiveFeed: View {
     }
 
     private var categoryStrip: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text("全部分类").font(.subheadline.weight(.semibold))
-            ScrollView(.horizontal) {
-                HStack(spacing: 8) {
-                    ForEach(ddLiveCategories) { c in
-                        Button { pickCategory(c) } label: {
-                            Text(c.name)
-                                .font(.subheadline.weight(selectedCategory == c.id ? .semibold : .regular))
-                                .foregroundStyle(foreground)
-                                .padding(.horizontal, 14).frame(height: 34)
-                                .background(Capsule().fill(selectedCategory == c.id
-                                    ? foreground.opacity(0.22)
-                                    : theme.media.chromeFill.color(for: scheme)))
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityIdentifier("live.category.\(c.id)")
-                        .accessibilityValue(selectedCategory == c.id ? "已选择" : "未选择")
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 8) {
+                ForEach(Array(ddLiveCategories.enumerated()), id: \.element.id) { index, c in
+                    Button { pickCategory(c) } label: {
+                        Text(c.name)
+                            .font(.subheadline.weight(selectedCategory == c.id ? .semibold : .regular))
+                            .foregroundStyle(foreground)
+                            .padding(.horizontal, 12).frame(height: 34)
+                            .background(Capsule().fill(selectedCategory == c.id ? foreground.opacity(0.22) : .clear))
                     }
+                    .buttonStyle(LiquidGlassInteractiveButtonStyle(isSelected: selectedCategory == c.id, density: .dense))
+                    .accessibilityIdentifier("live.category.\(c.id)")
+                    .accessibilityValue(selectedCategory == c.id ? "已选择" : "未选择")
+                    .transition(reduceMotion ? .opacity : .move(edge: .leading).combined(with: .opacity))
+                    .animation(DYLiveCategoryChrome.staggered(index: index, reduceMotion: reduceMotion), value: showDiscover)
                 }
             }
-            .scrollIndicators(.hidden)
-            .accessibilityIdentifier("live.categoryStrip")
+            .padding(.horizontal, 4)
         }
+        .scrollIndicators(.hidden)
+        .accessibilityIdentifier("live.categoryStrip")
         .foregroundStyle(foreground)
     }
 

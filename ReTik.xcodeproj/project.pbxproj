@@ -21,6 +21,7 @@
 		1710FB16E0B12F7246B4ADDE                                      = {isa = PBXBuildFile; fileRef = E6D96CD4F0723A239A6567B9                          ; };
 		18EC4F1B223F415D3E4CB8F7                                      = {isa = PBXBuildFile; fileRef = D33BFCEEAF50CAF105B25611                          ; };
 		3CDE1252D3968C3E41A98997                                      = {isa = PBXBuildFile; fileRef = CD04A392B09F92592D0CF2CD                          ; };
+		F6A1B2C3D4E5061728394A5B                                      = {isa = PBXBuildFile; fileRef = A6B1C2D3E4F5061728394A5B                          ; };
 		196DFE4B096524D7B0FC5A7B                                     = {isa = PBXBuildFile; fileRef = 730650A08AE183BAB384340D                         ; };
 		19A195B7D2504A8F07AF97E5                                          = {isa = PBXBuildFile; fileRef = 208133C982A1F0A220DB01A9                              ; };
 		19ECC8D42A077E8652DD8714                                               = {isa = PBXBuildFile; fileRef = 1B5F31F40D5B41BBD9FD011C                                   ; };
@@ -323,6 +324,7 @@
 		D2908E635AA66591D81365A5                           = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DYPagingSpeed.swift; sourceTree = "<group>"; };
 		D33BFCEEAF50CAF105B25611                           = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = UpdateChecker.swift; sourceTree = "<group>"; };
 		CD04A392B09F92592D0CF2CD                           = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = UpdateLinks.swift; sourceTree = "<group>"; };
+		A6B1C2D3E4F5061728394A5B                           = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DYLiquidGlassInteraction.swift; sourceTree = "<group>"; };
 		D43F8D25CE6ED9F710CB527A                              = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DYShareLinkParse.swift; sourceTree = "<group>"; };
 		D4A7691ADACDBFD8BDC64528                            = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DYSessionGuard.swift; sourceTree = "<group>"; };
 		D5AFA52547E516238F34D3A7                           = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DouyinWebView.swift; sourceTree = "<group>"; };
@@ -532,6 +534,7 @@
 				E8C00A82D0DF6727AA1E57D1                  ,
 				D33BFCEEAF50CAF105B25611                          ,
 				CD04A392B09F92592D0CF2CD                          ,
+				A6B1C2D3E4F5061728394A5B                           ,
 				9015DABC86424C9FA5DDBA1E                            ,
 			);
 			path = ReTik;
@@ -873,6 +876,7 @@
 				D3DE2156FEFF721744FDB55E                             ,
 				18EC4F1B223F415D3E4CB8F7                                     ,
 				3CDE1252D3968C3E41A98997                                     ,
+				F6A1B2C3D4E5061728394A5B                                      ,
 				26559796455EB77627AA7093                                       ,
 			);
 			runOnlyForDeploymentPostprocessing = 0;

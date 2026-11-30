@@ -81,7 +81,7 @@ struct DYClassicNativeForwardPanel: View {
                         .frame(width: 44, height: 44)
                         .ddGlassCircle()
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(LiquidGlassInteractiveButtonStyle(density: .dense))
                 .accessibilityLabel("关闭分享")
                 .accessibilityIdentifier("douyin.forward.close")
                 Spacer()
@@ -132,7 +132,7 @@ struct DYClassicNativeForwardPanel: View {
                         .frame(width: itemWidth)
                         .contentShape(Rectangle())
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(LiquidGlassInteractiveButtonStyle(isSelected: selectedID == contact.id, density: .dense))
                     .accessibilityLabel(contact.name)
                     .accessibilityAddTraits(selectedID == contact.id ? .isSelected : [])
                     .accessibilityHint(contact.kind == 2 ? "选择群聊，确认后发送" : "选择联系人，确认后发送")
@@ -156,7 +156,7 @@ struct DYClassicNativeForwardPanel: View {
                         .frame(width: itemWidth)
                         .contentShape(Rectangle())
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(LiquidGlassInteractiveButtonStyle(density: .dense))
                     .accessibilityLabel("更多朋友，搜索")
                     .accessibilityIdentifier("douyin.forward.more")
                 }
@@ -205,7 +205,7 @@ struct DYClassicNativeForwardPanel: View {
                         .frame(width: itemWidth)
                         .contentShape(Rectangle())
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(LiquidGlassInteractiveButtonStyle(density: .dense))
                     .accessibilityLabel(action.title)
                     .accessibilityIdentifier("douyin.forward.action.\(action.id)")
                 }
@@ -297,7 +297,7 @@ struct DYUpstreamNativeForwardPanel: View {
                     .frame(width: 44, height: 44)
                     .contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
+            .buttonStyle(LiquidGlassInteractiveButtonStyle(density: .dense))
             .accessibilityLabel("关闭转发面板")
             .accessibilityIdentifier("douyin.forward.close")
         }
@@ -349,7 +349,7 @@ struct DYUpstreamNativeForwardPanel: View {
                         .frame(width: itemWidth)
                         .contentShape(Rectangle())
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(LiquidGlassInteractiveButtonStyle(isSelected: selectedID == contact.id, density: .dense))
                     .accessibilityLabel(contact.name)
                     .accessibilityAddTraits(selectedID == contact.id ? .isSelected : [])
                     .accessibilityHint(contact.kind == 2 ? "选择群聊，确认后发送" : "选择联系人，确认后发送")
@@ -373,7 +373,7 @@ struct DYUpstreamNativeForwardPanel: View {
                         .frame(width: itemWidth)
                         .contentShape(Rectangle())
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(LiquidGlassInteractiveButtonStyle(density: .dense))
                     .accessibilityLabel("更多朋友，搜索")
                     .accessibilityIdentifier("douyin.forward.more")
                 }
@@ -421,7 +421,7 @@ struct DYUpstreamNativeForwardPanel: View {
                         .frame(width: itemWidth)
                         .contentShape(Rectangle())
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(LiquidGlassInteractiveButtonStyle(density: .dense))
                     .accessibilityLabel(action.title)
                     .accessibilityIdentifier("douyin.forward.action.\(action.id)")
                 }

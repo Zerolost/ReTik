@@ -54,7 +54,7 @@ class FollowLivePickerTests(unittest.TestCase):
     def test_category_and_follow_controls_share_top_row(self):
         dock = LIVE.split("private var discoverBar", 1)[1].split("private var discoverPanel", 1)[0]
         self.assertIn("followLiveButton", dock)
-        self.assertIn("Spacer", dock)
+        self.assertIn("HStack", dock)
         self.assertIn("live.discover", dock)
         self.assertIn('accessibilityIdentifier("live.follow")', LIVE)
         self.assertIn("followAnimation", LIVE)

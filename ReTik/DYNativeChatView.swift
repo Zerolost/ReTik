@@ -18,6 +18,7 @@ final class DYNativeChatModel: ObservableObject {
     private var activeBridge: DouyinBridge?
     private var oldestIndex: UInt64 = 0
     private var poller: Task<Void, Never>?
+    private var generation = 0
     private var resolvingAvatarIDs = Set<UInt64>()
     private var resolvedAvatarIDs = Set<UInt64>()
 
@@ -50,11 +51,12 @@ final class DYNativeChatModel: ObservableObject {
         }
         guard !missing.isEmpty else { return }
         let requestedConversationID = conversationID
+        let requestedGeneration = generation
         missing.keys.forEach { resolvingAvatarIDs.insert($0) }
         Task { [weak self] in
             guard let self else { return }
             let users = await DYNativeIM.shared.users(missing.map { (uid: $0.key, sec: $0.value) }, bridge: bridge)
-            guard conversationID == requestedConversationID, activeBridge === bridge else { return }
+            guard !Task.isCancelled, conversationID == requestedConversationID, generation == requestedGeneration, activeBridge === bridge else { return }
             for id in missing.keys {
                 resolvingAvatarIDs.remove(id)
                 resolvedAvatarIDs.insert(id)
@@ -66,35 +68,56 @@ final class DYNativeChatModel: ObservableObject {
 
 
     func open(_ rowID: String, bridge: DouyinBridge) async {
-        activeBridge = bridge
+        generation &+= 1
+        let requestedGeneration = generation
+        poller?.cancel(); poller = nil
         let id = rowID.hasPrefix("conversation:") ? String(rowID.dropFirst("conversation:".count)) : rowID
-        if conversationID != id {
+        let oldBridge = activeBridge
+        let bridgeChanged = conversationID == id && oldBridge !== bridge
+        activeBridge = bridge
+        if conversationID != id || bridgeChanged {
             conversationID = id
             conversation = nil
             messages = DYNativeChatStore.load(id)
             senderAvatars = [:]
             senderSecIDs = [:]
-            resolvedAvatarIDs = []
-            resolvingAvatarIDs = []
             hasMore = true
             error = nil
             oldestIndex = 0
         }
+        resolvingAvatarIDs.removeAll()
+        resolvedAvatarIDs.removeAll()
+        loadingOlder = false
         loading = messages.isEmpty
-        defer { loading = false }
         await refreshLatest()
-        startPolling()
+        guard !Task.isCancelled, generation == requestedGeneration, conversationID == id, activeBridge === bridge else { return }
+        loading = false
+        startPolling(id: id, generation: requestedGeneration, bridge: bridge)
     }
 
     func close() {
+        generation &+= 1
         poller?.cancel(); poller = nil
         activeBridge = nil
+        conversation = nil
+        conversationID = ""
+        messages = []
+        senderAvatars = [:]
+        senderSecIDs = [:]
         resolvingAvatarIDs.removeAll()
+        resolvedAvatarIDs.removeAll()
+        oldestIndex = 0
+        hasMore = true
+        loading = false
+        loadingOlder = false
+        error = nil
     }
 
-    private func resolve() async throws -> DYIMConversation? {
+    private func resolve(id: String, generation: Int, bridge: DouyinBridge) async throws -> DYIMConversation? {
+        guard conversationID == id, self.generation == generation, activeBridge === bridge else { return nil }
         if let conversation { return conversation }
-        let c = try await DYNativeIM.shared.conversation(conversationID)
+        let c = try await DYNativeIM.shared.conversation(id)
+        guard !Task.isCancelled, conversationID == id, self.generation == generation, activeBridge === bridge else { return nil }
         conversation = c
         return c
     }
@@ -102,18 +125,24 @@ final class DYNativeChatModel: ObservableObject {
 
     func refreshLatest() async {
         let id = conversationID
+        let requestedGeneration = generation
+        guard !id.isEmpty, let requestedBridge = activeBridge else { return }
         do {
-            guard let c = try await resolve() else { error = "找不到这个会话"; return }
+            guard let c = try await resolve(id: id, generation: requestedGeneration, bridge: requestedBridge) else {
+                guard !Task.isCancelled, conversationID == id, generation == requestedGeneration, activeBridge === requestedBridge else { return }
+                error = "找不到这个会话"
+                return
+            }
             let t0 = Date()
             let page = try await DYNativeIM.shared.messagePage(c, before: 0, limit: 30)
-            guard conversationID == id else { return }
+            guard !Task.isCancelled, conversationID == id, generation == requestedGeneration, activeBridge === requestedBridge else { return }
             merge(page.messages)
             if oldestIndex == 0 { oldestIndex = page.messages.map(\.index).min() ?? 0; hasMore = page.hasMore }
             if let bridge = activeBridge { resolveSenderAvatars(page.messages, conversation: c, bridge: bridge) }
             error = nil
             DYLiveModel.log("DDNATIVECHAT msgs conv=\(id.suffix(6)) n=\(page.messages.count) total=\(messages.count) ms=\(Int(Date().timeIntervalSince(t0) * 1000))")
         } catch {
-            guard conversationID == id else { return }
+            guard !Task.isCancelled, conversationID == id, generation == requestedGeneration, activeBridge === requestedBridge else { return }
             if messages.isEmpty { self.error = "聊天记录加载失败，请稍后重试" }
             DYLiveModel.log("DDNATIVECHAT msgs fail \(error.localizedDescription)")
         }
@@ -123,11 +152,18 @@ final class DYNativeChatModel: ObservableObject {
     func loadOlder() async {
         guard hasMore, !loadingOlder, oldestIndex > 0, let c = conversation else { return }
         let id = conversationID
+        let requestedGeneration = generation
+        let requestedBridge = activeBridge
+        guard let requestedBridge else { return }
         loadingOlder = true
-        defer { loadingOlder = false }
+        defer {
+            if conversationID == id, generation == requestedGeneration, activeBridge === requestedBridge {
+                loadingOlder = false
+            }
+        }
         do {
             let page = try await DYNativeIM.shared.messagePage(c, before: oldestIndex, limit: 30)
-            guard conversationID == id else { return }
+            guard !Task.isCancelled, conversationID == id, generation == requestedGeneration, activeBridge === requestedBridge else { return }
             merge(page.messages)
             let minIdx = page.messages.map(\.index).min() ?? 0
             hasMore = page.hasMore && minIdx > 0 && minIdx < oldestIndex
@@ -168,21 +204,29 @@ final class DYNativeChatModel: ObservableObject {
         revision += 1
     }
 
-    private func startPolling() {
+    private func startPolling(id: String? = nil, generation: Int? = nil, bridge: DouyinBridge? = nil) {
         poller?.cancel()
+        let expectedID = id ?? conversationID
+        let expectedGeneration = generation ?? self.generation
+        let expectedBridge = bridge ?? activeBridge
         poller = Task { [weak self] in
             var round = 0
             while !Task.isCancelled {
-
-                try? await Task.sleep(for: .seconds(round < 6 ? 2 : 5))
-                guard let self, !Task.isCancelled else { return }
+                do { try await Task.sleep(for: .seconds(round < 6 ? 2 : 5)) } catch { return }
+                guard let self, !Task.isCancelled,
+                      self.conversationID == expectedID,
+                      self.generation == expectedGeneration,
+                      self.activeBridge === expectedBridge else { return }
                 await self.refreshLatest()
                 round += 1
             }
         }
     }
 
-    func bumpPolling() { startPolling() }
+    func bumpPolling() {
+        guard !conversationID.isEmpty, let bridge = activeBridge else { return }
+        startPolling(id: conversationID, generation: generation, bridge: bridge)
+    }
 }
 
 
@@ -294,7 +338,7 @@ struct DYNativeChatView: View {
             Text(t).font(.caption).foregroundStyle(.secondary).frame(maxWidth: .infinity)
         } else {
             HStack(alignment: .top, spacing: 8) {
-                if mine { Spacer(minLength: 48) } else { avatar(for: m) }
+                if mine { Spacer(minLength: 48) } else { avatar(for: m).frame(width: 36, height: 36).clipped() }
                 content(m, mine: mine)
                     .opacity(m.status == -1 ? 0.6 : 1)
                 if mine { avatarMine } else { Spacer(minLength: 48) }
@@ -310,11 +354,19 @@ struct DYNativeChatView: View {
                 onProfile?(message.sender, sec)
             }
         } label: {
-            CachedAsyncImage(url: avatarURL) { $0.resizable().scaledToFill() } placeholder: {
-                Image(systemName: "person.crop.circle.fill").resizable().scaledToFit().foregroundStyle(.secondary)
+            ZStack {
+                CachedAsyncImage(url: avatarURL) { $0.resizable().scaledToFill() } placeholder: {
+                    Image(systemName: "person.crop.circle.fill").resizable().scaledToFit().foregroundStyle(.secondary)
+                }
             }
-            .frame(width: 36, height: 36).clipShape(.circle)
+            .frame(width: 36, height: 36)
+            .fixedSize()
+            .clipShape(.circle)
+            .contentShape(.circle)
+            .transaction { $0.animation = nil }
         }
+        .frame(width: 36, height: 36)
+        .fixedSize()
         .buttonStyle(.plain)
         .accessibilityLabel(senderName ?? "消息发送者")
     }
