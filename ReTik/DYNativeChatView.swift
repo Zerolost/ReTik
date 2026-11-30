@@ -21,10 +21,29 @@ final class DYNativeChatModel: ObservableObject {
     private var generation = 0
     private var resolvingAvatarIDs = Set<UInt64>()
     private var resolvedAvatarIDs = Set<UInt64>()
+    private var avatarResolutionTasks: [UInt64: Task<Void, Never>] = [:]
+
+    private struct ChatBinding {
+        let conversationID: String
+        let generation: Int
+        let bridge: DouyinBridge
+    }
 
     var selfUID: UInt64 { DYNativeIM.shared.selfUID }
 
-    private func resolveSenderAvatars(_ page: [DYIMMessage], conversation: DYIMConversation, bridge: DouyinBridge) {
+    private func currentBinding() -> ChatBinding? {
+        guard !conversationID.isEmpty, let bridge = activeBridge else { return nil }
+        return ChatBinding(conversationID: conversationID, generation: generation, bridge: bridge)
+    }
+
+    private func isCurrent(_ binding: ChatBinding) -> Bool {
+        conversationID == binding.conversationID
+            && generation == binding.generation
+            && activeBridge === binding.bridge
+    }
+
+    private func resolveSenderAvatars(_ page: [DYIMMessage], conversation: DYIMConversation, binding: ChatBinding) {
+        guard isCurrent(binding) else { return }
         let incoming = page.filter { $0.sender != selfUID && $0.sender > 0 }
         let participantSec = Dictionary(conversation.participants.map { ($0.uid, $0.sec) }, uniquingKeysWith: { first, _ in first })
         for message in incoming {
@@ -50,20 +69,28 @@ final class DYNativeChatModel: ObservableObject {
                 && !resolvedAvatarIDs.contains($0.key)
         }
         guard !missing.isEmpty else { return }
-        let requestedConversationID = conversationID
-        let requestedGeneration = generation
-        missing.keys.forEach { resolvingAvatarIDs.insert($0) }
-        Task { [weak self] in
+        missing.keys.forEach {
+            resolvingAvatarIDs.insert($0)
+            resolvedAvatarIDs.insert($0)
+        }
+        let task = Task { [weak self, binding] in
             guard let self else { return }
-            let users = await DYNativeIM.shared.users(missing.map { (uid: $0.key, sec: $0.value) }, bridge: bridge)
-            guard !Task.isCancelled, conversationID == requestedConversationID, generation == requestedGeneration, activeBridge === bridge else { return }
+            let users = await DYNativeIM.shared.users(missing.map { (uid: $0.key, sec: $0.value) }, bridge: binding.bridge)
+            guard !Task.isCancelled, isCurrent(binding) else { return }
             for id in missing.keys {
+                avatarResolutionTasks[id] = nil
                 resolvingAvatarIDs.remove(id)
-                resolvedAvatarIDs.insert(id)
                 if let avatar = users[String(id)]?.avatar, !avatar.isEmpty { senderAvatars[id] = avatar }
                 if let sec = users[String(id)]?.sec, !sec.isEmpty { senderSecIDs[id] = sec }
             }
         }
+        for id in missing.keys { avatarResolutionTasks[id] = task }
+    }
+
+    private func cancelAvatarResolution() {
+        for task in avatarResolutionTasks.values { task.cancel() }
+        avatarResolutionTasks.removeAll()
+        resolvingAvatarIDs.removeAll()
     }
 
 

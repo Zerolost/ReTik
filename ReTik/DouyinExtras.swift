@@ -2112,21 +2112,6 @@ struct FlowLayout: Layout {
 
 
 
-private struct DYLiquidGlassFramePreferenceKey: PreferenceKey {
-    static let defaultValue: [AnyHashable: CGRect] = [:]
-
-    static func reduce(value: inout [AnyHashable: CGRect], nextValue: () -> [AnyHashable: CGRect]) {
-        value.merge(nextValue(), uniquingKeysWith: { _, new in new })
-    }
-}
-
-private struct DYLiquidGlassSelectionGeometry {
-    let center: CGFloat
-    let midY: CGFloat
-    let width: CGFloat
-    let height: CGFloat
-}
-
 private struct DYLiquidGlassSegmentedPicker<Option: Identifiable>: View {
     let options: [Option]
     @Binding private var selection: Option
@@ -2141,15 +2126,9 @@ private struct DYLiquidGlassSegmentedPicker<Option: Identifiable>: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Namespace private var selectionNamespace
     @State private var visualID: Option.ID
-    @State private var itemFrames: [AnyHashable: CGRect] = [:]
-    @State private var scrubCenter: CGFloat?
-    @State private var scrubAnchorOffset: CGFloat = 0
-    @State private var isScrubbing = false
     @State private var horizontalStretch: CGFloat = 0
     @State private var lastSelectionAt: Date?
     @State private var stretchGeneration = 0
-
-    private let coordinateSpaceName = "dy-liquid-glass-segmented-picker"
 
     init(options: [Option], selection: Binding<Option>, title: @escaping (Option) -> String,
          icon: @escaping (Option) -> String? = { _ in nil },
@@ -2170,41 +2149,28 @@ private struct DYLiquidGlassSegmentedPicker<Option: Identifiable>: View {
 
     private var selectedID: Option.ID { selection.id }
     private var optionIDs: [Option.ID] { options.map(\.id) }
-    private var rowHeight: CGFloat { compact ? 44 : 48 }
-    private var horizontalInset: CGFloat { compact ? 10 : 12 }
-    private var rowMaxWidth: CGFloat { compact ? 680 : .infinity }
+    private var rowHeight: CGFloat { compact ? 40 : 48 }
+    private var horizontalInset: CGFloat { compact ? 8 : 12 }
     private var selectionAnimation: Animation {
         reduceMotion ? .easeInOut(duration: 0.16) : .spring(response: 0.34, dampingFraction: 0.78, blendDuration: 0.12)
     }
 
     var body: some View {
-        ZStack(alignment: .leading) {
-            if let geometry = selectionGeometry {
-                selectionCapsule(geometry)
-            }
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: spacing) {
-                    ForEach(options) { option in
-                        segment(option)
-                    }
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: spacing) {
+                ForEach(options) { option in
+                    segment(option)
                 }
-                .padding(.horizontal, 10)
-                .padding(.vertical, 5)
             }
-            .scrollDisabled(isScrubbing)
+            .padding(.horizontal, compact ? 8 : 10)
+            .padding(.vertical, compact ? 3 : 5)
+            .fixedSize(horizontal: true, vertical: false)
+            .background {
+                Capsule().fill(.clear).glassEffect(.regular, in: .capsule)
+            }
         }
-        .frame(maxWidth: rowMaxWidth)
-        .frame(minHeight: rowHeight)
-        .background {
-            Capsule().fill(.clear).glassEffect(.regular, in: .capsule)
-        }
-        .overlay {
-            Capsule().strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.7)
-        }
-        .coordinateSpace(name: coordinateSpaceName)
-        .contentShape(Capsule())
-        .simultaneousGesture(scrubGesture)
-        .onPreferenceChange(DYLiquidGlassFramePreferenceKey.self) { itemFrames = $0 }
+        .frame(height: rowHeight + (compact ? 6 : 10))
+        .contentShape(Rectangle())
         .onAppear { syncVisualSelection() }
         .onChange(of: selectedID) { _, newID in externalSelectionChanged(newID) }
         .onChange(of: optionIDs) { _, _ in syncVisualSelection() }
@@ -2212,32 +2178,24 @@ private struct DYLiquidGlassSegmentedPicker<Option: Identifiable>: View {
     }
 
     private func segment(_ option: Option) -> some View {
-        let progress = labelProgress(for: option.id)
+        let isSelected = visualID == option.id
         return Button { choose(option) } label: {
-            ZStack {
-                label(option, weight: .medium, color: Color.primary.opacity(0.62))
-                    .opacity(1 - progress)
-                label(option, weight: .semibold, color: .primary)
-                    .opacity(progress)
-            }
-            .frame(minWidth: minItemWidth, minHeight: rowHeight)
-            .padding(.horizontal, horizontalInset)
-            .fixedSize(horizontal: true, vertical: false)
-            .contentShape(Capsule())
+            label(option, weight: isSelected ? .semibold : .medium,
+                  color: isSelected ? .primary : Color.primary.opacity(0.62))
+                .padding(.horizontal, horizontalInset)
+                .frame(minWidth: compact ? 0 : minItemWidth, minHeight: rowHeight)
+                .fixedSize(horizontal: true, vertical: false)
+                .background {
+                    if isSelected {
+                        selectionCapsule()
+                    }
+                }
+                .contentShape(Capsule())
         }
         .buttonStyle(.plain)
-        .background {
-            GeometryReader { geometry in
-                Color.clear.preference(
-                    key: DYLiquidGlassFramePreferenceKey.self,
-                    value: [AnyHashable(option.id): geometry.frame(in: .named(coordinateSpaceName))]
-                )
-            }
-        }
         .accessibilityLabel(title(option))
-        .accessibilityAddTraits(progress > 0.5 ? .isSelected : [])
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
         .accessibilityIdentifier(accessibilityIdentifier?(option) ?? title(option))
-        .zIndex(1)
     }
 
     @ViewBuilder private func label(_ option: Option, weight: Font.Weight, color: Color) -> some View {
@@ -2252,11 +2210,9 @@ private struct DYLiquidGlassSegmentedPicker<Option: Identifiable>: View {
         .accessibilityHidden(true)
     }
 
-    private func selectionCapsule(_ geometry: DYLiquidGlassSelectionGeometry) -> some View {
-        let lift = isScrubbing ? 0.026 : 0.012
-        return Capsule()
+    @ViewBuilder private func selectionCapsule() -> some View {
+        Capsule()
             .fill(.clear)
-            .frame(width: geometry.width, height: geometry.height)
             .matchedGeometryEffect(id: "dy-liquid-glass-selection", in: selectionNamespace,
                                    properties: .frame, anchor: .center, isSource: true)
             .glassEffect(.regular.interactive(), in: .capsule)
@@ -2273,92 +2229,14 @@ private struct DYLiquidGlassSegmentedPicker<Option: Identifiable>: View {
                     .fill(LinearGradient(colors: [.white.opacity(0.52), .white.opacity(0.04)],
                                          startPoint: .top, endPoint: .bottom))
                     .frame(height: 1)
-                    .padding(.horizontal, 10)
+                    .padding(.horizontal, 8)
                     .padding(.top, 1)
                     .blur(radius: 0.35)
                     .opacity(0.75)
             }
             .shadow(color: .white.opacity(0.13), radius: 1.2, y: -0.2)
-            .scaleEffect(x: 1 + horizontalStretch + (isScrubbing ? 0.024 : 0), y: 1 + lift)
-            .position(x: geometry.center, y: geometry.midY)
+            .scaleEffect(x: 1 + horizontalStretch, y: 1.012)
             .allowsHitTesting(false)
-    }
-
-    private var selectionGeometry: DYLiquidGlassSelectionGeometry? {
-        if isScrubbing, let scrubCenter {
-            return interpolatedGeometry(at: scrubCenter)
-        }
-        guard let frame = itemFrames[AnyHashable(visualID)] ?? itemFrames[AnyHashable(selectedID)] else { return nil }
-        return DYLiquidGlassSelectionGeometry(center: frame.midX, midY: frame.midY,
-                                               width: frame.width, height: frame.height)
-    }
-
-    private func interpolatedGeometry(at center: CGFloat) -> DYLiquidGlassSelectionGeometry? {
-        let measured = options.compactMap { option -> (CGRect, CGFloat)? in
-            guard let frame = itemFrames[AnyHashable(option.id)] else { return nil }
-            return (frame, frame.midX)
-        }.sorted { $0.1 < $1.1 }
-        guard let first = measured.first, let last = measured.last else { return nil }
-        let clamped = min(max(center, first.1), last.1)
-        if let exact = measured.first(where: { abs($0.1 - clamped) < 0.5 }) {
-            return DYLiquidGlassSelectionGeometry(center: clamped, midY: exact.0.midY,
-                                                   width: exact.0.width, height: exact.0.height)
-        }
-        for pair in zip(measured, measured.dropFirst()) {
-            let left = pair.0
-            let right = pair.1
-            guard clamped >= left.1, clamped <= right.1 else { continue }
-            let span = max(right.1 - left.1, 1)
-            let amount = (clamped - left.1) / span
-            return DYLiquidGlassSelectionGeometry(
-                center: clamped,
-                midY: left.0.midY + (right.0.midY - left.0.midY) * amount,
-                width: left.0.width + (right.0.width - left.0.width) * amount,
-                height: max(left.0.height, right.0.height)
-            )
-        }
-        let edge = abs(clamped - first.1) < abs(clamped - last.1) ? first.0 : last.0
-        return DYLiquidGlassSelectionGeometry(center: clamped, midY: edge.midY,
-                                               width: edge.width, height: edge.height)
-    }
-
-    private func labelProgress(for id: Option.ID) -> Double {
-        guard let frame = itemFrames[AnyHashable(id)], let geometry = selectionGeometry else {
-            return visualID == id ? 1 : 0
-        }
-        let influence = max(frame.width * 1.2, 1)
-        return max(0, min(1, 1 - abs(frame.midX - geometry.center) / influence))
-    }
-
-    private func nearestOption(to center: CGFloat) -> Option? {
-        let measured = options.compactMap { option -> (Option, CGRect)? in
-            guard let frame = itemFrames[AnyHashable(option.id)] else { return nil }
-            return (option, frame)
-        }
-        return measured.min { abs($0.1.midX - center) < abs($1.1.midX - center) }?.0
-    }
-
-    private var scrubGesture: some Gesture {
-        DragGesture(minimumDistance: 8, coordinateSpace: .named(coordinateSpaceName))
-            .onChanged { value in
-                if !isScrubbing {
-                    isScrubbing = true
-                    let current = selectionGeometry?.center ?? value.startLocation.x
-                    scrubAnchorOffset = value.startLocation.x - current
-                    scrubCenter = current
-                }
-                let centers = options.compactMap { itemFrames[$0.id]?.midX }
-                guard let first = centers.min(), let last = centers.max() else { return }
-                let proposed = value.location.x - scrubAnchorOffset
-                let center = min(max(proposed, first), last)
-                scrubCenter = center
-                if let option = nearestOption(to: center) {
-                    updateDuringScrub(option)
-                }
-            }
-            .onEnded { value in
-                finishScrub(at: value.location.x - scrubAnchorOffset)
-            }
     }
 
     private func choose(_ option: Option) {
@@ -2372,47 +2250,14 @@ private struct DYLiquidGlassSegmentedPicker<Option: Identifiable>: View {
         onSelectionChanged?(option)
     }
 
-    private func updateDuringScrub(_ option: Option) {
-        guard selection.id != option.id else { return }
-        selection = option
-        visualID = option.id
-        onSelectionChanged?(option)
-    }
-
-    private func finishScrub(at center: CGFloat) {
-        guard isScrubbing else { return }
-        let target = nearestOption(to: center) ?? options.first
-        guard let target else {
-            isScrubbing = false
-            scrubCenter = nil
-            return
-        }
-        let changed = selection.id != target.id
-        withAnimation(selectionAnimation) {
-            isScrubbing = false
-            scrubCenter = nil
-            scrubAnchorOffset = 0
-            visualID = target.id
-            if changed { selection = target }
-        }
-        if changed {
-            onSelectionChanged?(target)
-            lastSelectionAt = Date()
-        }
-    }
-
     private func externalSelectionChanged(_ id: Option.ID) {
         guard options.contains(where: { $0.id == id }) else { return }
-        if isScrubbing {
-            visualID = id
-        } else {
-            withAnimation(selectionAnimation) { visualID = id }
-        }
+        withAnimation(selectionAnimation) { visualID = id }
     }
 
     private func syncVisualSelection() {
         guard options.contains(where: { $0.id == selectedID }) else { return }
-        if !isScrubbing { visualID = selectedID }
+        visualID = selectedID
     }
 
     private func triggerStretch() {

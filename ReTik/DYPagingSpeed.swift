@@ -23,19 +23,27 @@ struct DYPagingSpeedBridge: UIViewRepresentable {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     static let fixedSpeed: DYPagingSpeed = .faster
-    func makeUIView(context: Context) -> DYPagingSpeedHost { DYPagingSpeedHost() }
+    func makeUIView(context: Context) -> DYPagingSpeedHost {
+        let view = DYPagingSpeedHost()
+        view.selection = $currentID
+        view.didSettle = { [weak view] id in
+            guard let view, view.ids.contains(id), view.currentID != id else { return }
+            view.currentID = id
+            view.selection?.wrappedValue = id
+        }
+        return view
+    }
     func updateUIView(_ view: DYPagingSpeedHost, context: Context) {
+        view.selection = $currentID
         let listChanged = view.ids != ids
-        view.ids = ids
-        view.currentID = currentID
-        if listChanged { view.listChanged() }
+        if view.currentID != currentID { view.currentID = currentID }
+        if listChanged {
+            view.ids = ids
+            view.listChanged()
+        }
         if let jumpToken, view.jumpToken != jumpToken {
             view.jumpToken = jumpToken
             view.snapToCurrent()
-        }
-        view.didSettle = { id in
-            guard ids.contains(id), currentID != id else { return }
-            currentID = id
         }
         view.duration = jumpToken != nil ? (reduceMotion ? 0.3 : Self.fixedSpeed.duration) : (reduceMotion ? nil : Self.fixedSpeed.duration)
         view.attachWhenReady()
@@ -73,8 +81,10 @@ final class DYPagingSpeedHost: UIView {
     var duration: TimeInterval?
     var ids: [String] = []
     var currentID: String?
+    var selection: Binding<String?>?
     var jumpToken: Int?
     var didSettle: (String) -> Void = { _ in }
+    private var attachScheduled = false
     private var proxy: DYPagingDelegate?
 
     override func didMoveToWindow() {
@@ -82,7 +92,13 @@ final class DYPagingSpeedHost: UIView {
         if window == nil { detach() } else { attachWhenReady() }
     }
     func attachWhenReady() {
-        DispatchQueue.main.async { [weak self] in self?.attach() }
+        guard !attachScheduled else { return }
+        attachScheduled = true
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            self.attachScheduled = false
+            self.attach()
+        }
     }
     private func attach() {
         guard window != nil else { return }
@@ -383,12 +399,13 @@ final class DYPagingDelegate: NSObject, UIScrollViewDelegate {
 
     @MainActor
     func animateAdvance(from: String, to: String) -> Bool {
+        let items = ids()
         guard let scroll, scroll.delegate === self, scroll.window != nil, !scroll.isDragging,
-              link == nil, currentID() == from, let index = ids().firstIndex(of: to) else { return false }
+              link == nil, currentID() == from, let index = items.firstIndex(of: to) else { return false }
         let y = CGFloat(index) * scroll.bounds.height - scroll.adjustedContentInset.top
         targetID = to
         targetIndex = index
-        targetIDsSnapshot = ids()
+        targetIDsSnapshot = items
         target = CGPoint(x: scroll.contentOffset.x, y: y)
         start = scroll.contentOffset; startTime = CACurrentMediaTime()
         expected = start; jumpFixes = 0; earlyFired = false
@@ -403,9 +420,10 @@ final class DYPagingDelegate: NSObject, UIScrollViewDelegate {
 
 
     func listChanged() {
-        if link != nil, let targetID, let index = ids().firstIndex(of: targetID) {
+        let items = ids()
+        if link != nil, let targetID, let index = items.firstIndex(of: targetID) {
             targetIndex = index
-            targetIDsSnapshot = ids()
+            targetIDsSnapshot = items
             DYLiveModel.log("DDLISTKEEP 收尾中列表更新，继续滑到 \(targetID.suffix(4))")
             return
         }

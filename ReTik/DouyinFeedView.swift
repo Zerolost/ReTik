@@ -1361,25 +1361,64 @@ final class DYPreloader {
     private var obs: [String: NSKeyValueObservation] = [:]
 
     private var window: [String: DYAweme] = [:]
+    // Retain only the current/nearby slice for a giveBack retry, not the full feed.
     private var last: (items: [DYAweme], index: Int, localOnly: Bool)?
+    private struct Source: Equatable {
+        let id: String
+        let play: String?
+        let cover: String?
+        let firstImage: String?
+        let local: URL?
+    }
+    private struct Request: Equatable {
+        let localOnly: Bool
+        let thermal: Int
+        let ahead: Int
+        let sources: [Source]
+    }
+    private var lastRequest: Request?
+    private var coverTasks: [String: Task<Void, Never>] = [:]
+    private var coverURLs: [String: URL] = [:]
     #if DEBUG
     var disabled = ProcessInfo.processInfo.environment["WUWEI_DEBUG_DOUYIN_NOPRELOAD"] == "1"
     #else
     let disabled = false
     #endif
 
+    private func warmCover(_ a: DYAweme) {
+        guard let url = (a.images.first ?? a.cover).flatMap(URL.init(string:)), coverURLs[a.id] != url else { return }
+        coverTasks[a.id]?.cancel()
+        coverURLs[a.id] = url
+        coverTasks[a.id] = Task(priority: .utility) { _ = await ImageCache.shared.load(url) }
+    }
+
     func update(_ items: [DYAweme], current index: Int, localOnly: Bool = false) {
         guard !disabled, items.indices.contains(index) else { return }
         let th = ProcessInfo.processInfo.thermalState
-        let ahead = th == .critical ? 1 : (th == .serious ? min(2, Self.ahead) : Self.ahead)
+        let ahead = th == .critical ? min(1, Self.ahead) : (th == .serious ? min(2, Self.ahead) : Self.ahead)
         let lo = index + 1, hi = min(items.count - 1, index + ahead)
+        let nearby = Array(items[index...hi])
+        let request = Request(localOnly: localOnly, thermal: th.rawValue, ahead: ahead,
+                              sources: nearby.map { Source(id: $0.id, play: $0.play, cover: $0.cover,
+                                                           firstImage: $0.images.first, local: DYVideoCache.localURL($0.id)) })
+        last = (nearby, 0, localOnly)
+        // O(warm window), independent of feed length. Appended unrelated items,
+        // likes and UI refreshes cannot spawn another AVPlayer/image task.
+        guard request != lastRequest else { return }
+        let previousRequest = lastRequest
+        lastRequest = request
         let candidates = lo <= hi ? Array(items[lo...hi]) : []
+        let coverIDs = Set(candidates.map(\.id))
+        for id in coverURLs.keys where !coverIDs.contains(id) {
+            coverTasks.removeValue(forKey: id)?.cancel()
+            coverURLs[id] = nil
+        }
         let immediateID = items.indices.contains(index + 1) ? items[index + 1].id : nil
         var remoteWarmPlayers = 0
         var window: [DYAweme] = []
         for candidate in candidates {
             guard candidate.images.isEmpty, let play = candidate.play, URL(string: play) != nil else {
-                if let cover = candidate.images.first.flatMap(URL.init(string:)) { Task { _ = await ImageCache.shared.load(cover) } }
+                if !candidate.images.isEmpty { warmCover(candidate) }
                 DYReadiness.mark(candidate.id)
                 continue
             }
@@ -1400,7 +1439,6 @@ final class DYPreloader {
         }
         let ids = Set(window.map(\.id))
         self.window = Dictionary(window.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
-        last = (items, index, localOnly)
 
         if nextID != immediateID {
             if let prerolledID { players[prerolledID]?.cancelPendingPrerolls() }
@@ -1408,7 +1446,10 @@ final class DYPreloader {
             nextID = immediateID
         }
         for (id, p) in players {
-            guard id == items[index].id || ids.contains(id), let item = p.currentItem,
+            let oldSource = previousRequest?.sources.first { $0.id == id }
+            let newSource = request.sources.first { $0.id == id }
+            let sourceChanged = id != items[index].id && oldSource != nil && oldSource?.play != newSource?.play
+            guard !sourceChanged, id == items[index].id || ids.contains(id), let item = p.currentItem,
                   !localOnly || (item.asset as? AVURLAsset)?.url.isFileURL == true else {
                 release(id, p)
                 continue
@@ -1421,8 +1462,6 @@ final class DYPreloader {
         handedOut = handedOut.filter { near.contains($0) || ids.contains($0) }
         for a in window where players[a.id] == nil && !handedOut.contains(a.id) {
             guard a.images.isEmpty, let s = a.play, let url = URL(string: s) else {
-                if let c = a.images.first.flatMap(URL.init(string:)) { Task { _ = await ImageCache.shared.load(c) } }
-
                 DYReadiness.mark(a.id)
                 continue
             }
@@ -1465,7 +1504,7 @@ final class DYPreloader {
                     if let p { self?.ready(a.id, player: p) }
                 }
             }
-            if let c = a.cover.flatMap(URL.init(string:)) { Task { _ = await ImageCache.shared.load(c) } }
+            warmCover(a)
         }
     }
 
@@ -1478,6 +1517,7 @@ final class DYPreloader {
         obs.removeValue(forKey: id)?.invalidate()
         handedOut.insert(id)
         p.cancelPendingPrerolls()
+        if prerolledID == id { prerolledID = nil }
         if forActivePlayback { p.currentItem?.preferredForwardBufferDuration = DYPlaybackWarmPolicy.currentPlaybackForwardBufferSeconds }
         return p
     }
@@ -1493,6 +1533,9 @@ final class DYPreloader {
               last?.localOnly != true || (item.asset as? AVURLAsset)?.url.isFileURL == true else {
 
             if wasOut, window[id] != nil, players[id] == nil {
+                // A failed returned player needs a refill even if the nearby IDs
+                // did not change; do not let request dedup suppress recovery.
+                lastRequest = nil
                 DispatchQueue.main.async { [weak self] in
                     guard let self, let last = self.last, self.window[id] != nil else { return }
                     self.update(last.items, current: last.index, localOnly: last.localOnly)
@@ -1503,12 +1546,17 @@ final class DYPreloader {
         p.pause()
         p.isMuted = true
         players[id] = p
+        obs.removeValue(forKey: id)?.invalidate()
+        applyBudget(item, id: id)
         if item.status == .readyToPlay {
-            DYReadiness.mark(id)
+            ready(id, player: p)
         } else {
             obs[id] = item.observe(\.status, options: [.new]) { [weak self, weak p] it, _ in
-                if it.status == .readyToPlay { DYReadiness.mark(id) }
-                else if it.status == .failed {
+                if it.status == .readyToPlay {
+                    DispatchQueue.main.async { [weak self, weak p] in
+                        if let p { self?.ready(id, player: p) }
+                    }
+                } else if it.status == .failed {
                     DispatchQueue.main.async { [weak self, weak p] in
                         guard let self, let p, self.players[id] === p else { return }
                         self.retryReturned(id, player: p)
@@ -1532,14 +1580,31 @@ final class DYPreloader {
         for (id, p) in players { release(id, p) }
         DDAudioPreloadPool.shared.clear()
         handedOut.removeAll()
+        for task in coverTasks.values { task.cancel() }
+        coverTasks.removeAll()
+        coverURLs.removeAll()
+        retried.removeAll()
+        nextID = nil
+        prerolledID = nil
         window = [:]
         last = nil
+        lastRequest = nil
     }
 
 
     private var retried: Set<String> = []
     private func retry(_ a: DYAweme, remote: URL, wasLocal: Bool) {
         guard let old = players[a.id], !retried.contains(a.id) else { return }
+        let remoteWarmPlayers = players.filter {
+            $0.key != a.id && ($0.value.currentItem?.asset as? AVURLAsset)?.url.isFileURL != true
+        }.count
+        guard last?.localOnly != true,
+              DYPlaybackWarmPolicy.shouldWarmRemote(isImmediateNext: a.id == nextID,
+                                                    remoteWarmPlayers: remoteWarmPlayers) else {
+            release(a.id, old)
+            DYReadiness.mark(a.id)
+            return
+        }
         retried.insert(a.id)
         release(a.id, old)
 
@@ -1565,7 +1630,7 @@ final class DYPreloader {
     }
 
     private func release(_ id: String, _ p: AVPlayer) {
-
+        if prerolledID == id { p.cancelPendingPrerolls(); prerolledID = nil }
         if !handedOut.contains(id) { DYReadiness.clear(id) }
         obs.removeValue(forKey: id)?.invalidate()
         DDAudioPreloadPool.shared.discard(id: id)

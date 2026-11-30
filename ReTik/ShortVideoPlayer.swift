@@ -7,6 +7,7 @@ enum DYPlaybackWarmPolicy {
     static let immediateNextForwardBufferSeconds: TimeInterval = 2
     static let currentPlaybackForwardBufferSeconds: TimeInterval = 0
     static let streamPlayheadReportInterval: TimeInterval = 1
+    static let playbackClockInterval: TimeInterval = 0.25
     static let maximumRemoteWarmPlayers = 1
 
     static func warmPlayerLimit(configuredAhead: Int, maximumTotalPlayers: Int) -> Int {
@@ -32,6 +33,18 @@ enum DYPlaybackWarmPolicy {
     static func shouldReportWaiting(_ waiting: Bool, lastReported: Bool?) -> Bool {
         lastReported != waiting
     }
+}
+
+// Plain reference storage: report bookkeeping must not invalidate PlayerPage's
+// GeometryReaders/video surfaces every 250ms. The visible progress clock is
+// observed separately by DDClockReader.
+@MainActor final class DYPlaybackReportState {
+    var lastNowPlaying = -10.0
+    var lastNowPlayingNote: Double?
+    var lastReportedWaiting: Bool?
+    var streamPlayheadVideoID: String?
+    var lastReportedStreamPlayhead: Double?
+    var lastTick = 0.0
 }
 
 enum DDPlaybackPauseReason: Equatable {
@@ -480,7 +493,7 @@ struct PlayerPage: View {
         offlineContext?.inLibrary != true && (chromeModeRaw == "minimal" || chromeModeRaw == "rail")
     }
 
-    @State private var lastNowPlaying = -10.0
+    @State private var playbackReports = DYPlaybackReportState()
 
     @AppStorage("douyin_muted_v1") private var muted = false
 
@@ -547,7 +560,6 @@ struct PlayerPage: View {
     @State private var observedItem: AVPlayerItem?
     @State private var currentItemObserver: NSKeyValueObservation?
     @State private var itemStatusObserver: NSKeyValueObservation?
-    @State private var streamPlayheadVideoID: String?
     @State private var stallGuard: NSKeyValueObservation?
 
     @State private var stallReasonGuard: NSKeyValueObservation?
@@ -557,7 +569,6 @@ struct PlayerPage: View {
     @State private var vlc: VLCPlayerController?
     @State private var vlcURL: URL?
     @State private var playbackIsActive = false
-    @State private var lastReportedStreamPlayhead: Double?
     @State private var vlcDeadline: Task<Void, Never>?
     @State private var savedPlaybackStarted = false
     @State private var savedPlaybackCompleted = false
@@ -577,7 +588,6 @@ struct PlayerPage: View {
     @State private var stalledTicks = 0
     @State private var headCompleted = false
     private var hadStagedHead: Bool { headEndSeconds != nil && continuationURL != nil }
-    @State private var lastTick: Double = 0
     @State private var telemetry = DYPlaybackTelemetry()
     @State private var fastT0 = Date()
     @State private var seamAudio = DDSeamlessController()
@@ -800,7 +810,9 @@ struct PlayerPage: View {
 
 
                     setup(prepared: pre)
-                } else {
+                } else if preparedPlayer == nil {
+                    // Pooled feeds own the warm budget. A missing prepared player
+                    // must not create an extra remote decoder for an off-screen page.
                     DispatchQueue.main.asyncAfter(deadline: .now() + DYPlaybackTelemetry.setupDelay) { [self] in
 
 
@@ -833,7 +845,11 @@ struct PlayerPage: View {
         }
         .onDisappear {
             releaseTouchpad()
-            if playbackIsActive { DYLiveModel.log("DDB13 disappear \(id.suffix(6)) at=\(String(format: "%.2f", DDNowPlaying.time))") }
+            if playbackIsActive {
+                noteNowPlaying(vlc?.current ?? seamAudio.currentMediaTime ?? player?.currentTime().seconds ?? current, force: true)
+                reportPlaybackWaiting(false)
+                DYLiveModel.log("DDB13 disappear \(id.suffix(6)) at=\(String(format: "%.2f", DDNowPlaying.time))")
+            }
             DDNowPlaying.release(playbackID, whilePlaying: playbackIsActive)
             playbackIsActive = false
             if DDRemoteOwner.instance == playbackID { clearRemote() }
@@ -948,10 +964,15 @@ struct PlayerPage: View {
             if vlc == nil, isPlaying, !rateBoost { seamAudio.setRate(Float(effectiveRate)) }
         }
         .onChange(of: isActive) { _, active in
+            if !active, playbackIsActive {
+                noteNowPlaying(vlc?.current ?? seamAudio.currentMediaTime ?? player?.currentTime().seconds ?? current, force: true)
+                reportPlaybackWaiting(false)
+            }
             playbackIsActive = active
             if active { player?.currentItem?.preferredForwardBufferDuration = DYPlaybackWarmPolicy.currentPlaybackForwardBufferSeconds }
             if active { syncTouchpad() } else { releaseTouchpad() }
             if !active { DDNowPlaying.release(playbackID, whilePlaying: false); handoffPosition = nil }
+            if !active { playbackReports.lastNowPlayingNote = nil; playbackReports.lastReportedWaiting = nil }
             if active { DYStreamStore.shared.activate(id, at: initialResumePosition ?? 0) }
             if !active {
                 if DDRemoteOwner.instance == playbackID { clearRemote() }
@@ -1650,14 +1671,16 @@ struct PlayerPage: View {
         itemStatusObserver = item.observe(\.status, options: [.initial, .new]) { [weak p, weak item] observed, _ in
             guard observed.status == .readyToPlay else { return }
             DispatchQueue.main.async {
-                guard let p, let item, player === p, p.currentItem === item, self.id == videoID else { return }
+                guard let p, let item, observedPlayer === p, observedItem === item,
+                      player === p, p.currentItem === item, self.id == videoID else { return }
                 if !isActive { DYReadiness.mark(videoID) }
             }
         }
         endObserver = NotificationCenter.default.addObserver(forName: AVPlayerItem.didPlayToEndTimeNotification,
                                                               object: item, queue: .main) { [weak p, weak item] _ in
             MainActor.assumeIsolated {
-                guard let p, let item, p.currentItem === item, player === p,
+                guard let p, let item, observedPlayer === p, observedItem === item,
+                      p.currentItem === item, player === p,
                       self.id == videoID, canControlPlayback, isPlaying else { return }
                 DYLiveModel.log("DDEND id=\(videoID.suffix(4)) autoNext=\(onEnded != nil) active=\(playbackIsActive)")
                 if offlineContext?.localOnly != true, continueFromRemote(p) { return }
@@ -1682,6 +1705,7 @@ struct PlayerPage: View {
             guard let observedPlayer, observedPlayer === expected else { return }
         }
         stallGuard?.invalidate(); stallGuard = nil; stallReasonGuard?.invalidate(); stallReasonGuard = nil
+        primeGeneration = UUID()
         currentItemObserver?.invalidate(); currentItemObserver = nil
         itemStatusObserver?.invalidate(); itemStatusObserver = nil
         if let t = timeToken {
@@ -1700,7 +1724,11 @@ struct PlayerPage: View {
     private func watchStalls(_ p: AVPlayer) {
         stallGuard?.invalidate()
         stallReasonGuard?.invalidate()
-        stallGuard = p.observe(\.timeControlStatus, options: [.new]) { pl, _ in
+        stallGuard = p.observe(\.timeControlStatus, options: [.new]) { [weak p] pl, _ in
+            DispatchQueue.main.async { [weak p] in
+                guard let p, observedPlayer === p, player === p else { return }
+                reportPlaybackWaiting(p.timeControlStatus == .waitingToPlayAtSpecifiedRate)
+            }
             guard pl.timeControlStatus == .waitingToPlayAtSpecifiedRate, Self.isOverCautious(pl) else { return }
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { unstall(pl) }
         }
@@ -2179,7 +2207,7 @@ struct PlayerPage: View {
         var restoreWithVLC = resumeAt.flatMap { $0 > 0.3 ? $0 : nil } ?? rebuildResumePosition
         if let restoreWithVLC { pendingOfflineSeek = restoreWithVLC; current = restoreWithVLC }
         v.onProgress = { [weak v] pos in
-            guard let v else { return }
+            guard let v, vlc === v, playbackIsActive else { return }
             if let target = restoreWithVLC, pos > 0.02 {
                 restoreWithVLC = nil
                 pendingOfflineSeek = nil
@@ -2191,10 +2219,10 @@ struct PlayerPage: View {
             recordOfflinePosition(pos)
             if v.isPlaying, pos >= playbackRecordThreshold { noteSavedPlayback(completed: false) }
             refreshNowPlaying(pos)
-            if playbackIsActive { DDNowPlaying.note(id, pos, owner: playbackID) }
+            if playbackIsActive { noteNowPlaying(pos) }
             dmClockStore.sync(pos, playing: v.isPlaying && !seeking, rate: Double(v.mediaPlayer.rate))
             if !rateBoost, v.isPlaying, v.mediaPlayer.rate != Float(effectiveRate) { v.setRate(Float(effectiveRate)) }
-            if v.duration > 0 { duration = v.duration }
+            if v.duration > 0, v.duration != duration { duration = v.duration }
         }
         v.onEnd = { [weak v] in
             DispatchQueue.main.async {
@@ -2259,24 +2287,41 @@ struct PlayerPage: View {
     }
 
     private func resetPlayheadTracking(forceReport: Bool) {
-        lastReportedStreamPlayhead = nil
-        lastTick = 0
-        streamPlayheadVideoID = id
+        playbackReports.lastReportedStreamPlayhead = nil
+        playbackReports.lastNowPlayingNote = nil
+        playbackReports.lastReportedWaiting = nil
+        playbackReports.lastTick = 0
+        playbackReports.streamPlayheadVideoID = id
         if forceReport, playbackIsActive {
             DYStreamStore.shared.setPlayhead(id, player?.currentTime().seconds ?? current)
         }
     }
 
+    private func noteNowPlaying(_ seconds: Double, force: Bool = false) {
+        guard playbackIsActive,
+              DYPlaybackWarmPolicy.shouldReportPlayhead(seconds: seconds, lastReported: playbackReports.lastNowPlayingNote,
+                                                        force: force) else { return }
+        playbackReports.lastNowPlayingNote = seconds
+        DDNowPlaying.note(id, seconds, owner: playbackID)
+    }
+
+    private func reportPlaybackWaiting(_ waiting: Bool) {
+        guard playbackIsActive,
+              DYPlaybackWarmPolicy.shouldReportWaiting(waiting, lastReported: playbackReports.lastReportedWaiting) else { return }
+        playbackReports.lastReportedWaiting = waiting
+        DYVideoCache.shared.reportPlaybackWaiting(waiting)
+    }
+
     private func reportStreamPlayhead(_ seconds: Double, force: Bool = false) {
-        if streamPlayheadVideoID != id {
-            streamPlayheadVideoID = id
-            lastReportedStreamPlayhead = nil
-            lastTick = 0
+        if playbackReports.streamPlayheadVideoID != id {
+            playbackReports.streamPlayheadVideoID = id
+            playbackReports.lastReportedStreamPlayhead = nil
+            playbackReports.lastTick = 0
         }
         guard playbackIsActive,
-              DYPlaybackWarmPolicy.shouldReportPlayhead(seconds: seconds, lastReported: lastReportedStreamPlayhead,
+              DYPlaybackWarmPolicy.shouldReportPlayhead(seconds: seconds, lastReported: playbackReports.lastReportedStreamPlayhead,
                                                         force: force) else { return }
-        lastReportedStreamPlayhead = seconds
+        playbackReports.lastReportedStreamPlayhead = seconds
         DYStreamStore.shared.setPlayhead(id, seconds)
     }
 
@@ -2299,48 +2344,47 @@ struct PlayerPage: View {
                 self.setupItemObservers(for: item, player: p)
             }
         }
-        timeToken = p.addPeriodicTimeObserver(forInterval: CMTime(seconds: 0.25, preferredTimescale: 600), queue: .main) { t in
+        timeToken = p.addPeriodicTimeObserver(forInterval: CMTime(seconds: DYPlaybackWarmPolicy.playbackClockInterval, preferredTimescale: 600), queue: .main) { [weak p] t in
             MainActor.assumeIsolated {
+                // Queued callbacks from an old item or an off-screen prepared
+                // player must not write UI, cache or handoff state.
+                guard playbackIsActive, let p, observedPlayer === p, player === p,
+                      p.currentItem === observedItem else { return }
+
                 let pos = seamAudio.currentMediaTime ?? t.seconds
                 if !seeking && pendingOfflineSeek == nil { current = pos }
                 if !firstFrame, t.seconds > 0.02 { firstFrame = true }
                 recordOfflinePosition(pos)
                 if p.rate > 0, t.seconds >= playbackRecordThreshold { noteSavedPlayback(completed: false) }
 
-                if isActive, !seeking, p.rate > 0, lastTick > 0.3, t.seconds + 0.12 < lastTick, t.seconds > 0.05 {
-                    DYLiveModel.log("DDBACKJUMP \(id.suffix(6)) \(String(format: "%.2f→%.2f", lastTick, t.seconds))")
+                if isActive, !seeking, p.rate > 0, playbackReports.lastTick > 0.3, t.seconds + 0.12 < playbackReports.lastTick, t.seconds > 0.05 {
+                    DYLiveModel.log("DDBACKJUMP \(id.suffix(6)) \(String(format: "%.2f→%.2f", playbackReports.lastTick, t.seconds))")
                 }
-                lastTick = t.seconds
+                playbackReports.lastTick = t.seconds
 
                 let waiting = player?.timeControlStatus == .waitingToPlayAtSpecifiedRate
-                if playbackIsActive { DYVideoCache.shared.reportPlaybackWaiting(waiting) }
+                reportPlaybackWaiting(waiting)
 
-                if playbackIsActive, offlineContext?.localOnly != true, !headCompleted, t.seconds > 10, hadStagedHead {
+                if offlineContext?.localOnly != true, !headCompleted, t.seconds > 10, hadStagedHead {
                     headCompleted = true
                     Task { await DYVideoCache.shared.completeLong(id: id) }
                 }
 
-
-                guard observedPlayer === p, player === p, p.currentItem === observedItem else { return }
-                if playbackIsActive {
-                    DDNowPlaying.note(id, pos, owner: playbackID)
-                    reportStreamPlayhead(p.currentTime().seconds)
-                }
+                noteNowPlaying(pos)
+                reportStreamPlayhead(pos)
                 dmClockStore.sync(pos, playing: isPlaying && p.rate > 0 && !seeking, rate: Double(playRate))
                 refreshNowPlaying(pos)
-
 
                 if seamAudio.mode == .fallbackAVPlayer, !rateBoost, p.rate > 0, p.rate != Float(effectiveRate), !AVPlayer.softRatePending {
                     seamAudio.setRate(Float(effectiveRate))
                 }
-                if let d = p.currentItem?.duration.seconds, d.isFinite, d > 0 { duration = d }
+                if let d = p.currentItem?.duration.seconds, d.isFinite, d > 0, d != duration { duration = d }
 
                 if offlineContext?.localOnly != true, let h = headEndSeconds, h > 0, !continued {
                     if nextPlayer == nil, t.seconds > h - 4 { primeContinuation() }
                     if t.seconds >= h - 0.12, let np = nextPlayer, np.currentItem?.status == .readyToPlay {
                         DispatchQueue.main.async { if !continued { handOver(to: np, from: p, at: h, primed: true) } }
                     }
-
 
                     if isPlaying, !seeking, p.rate == 0, let np = nextPlayer, np.currentItem?.status == .readyToPlay {
                         stalledTicks += 1
@@ -2409,14 +2453,14 @@ struct PlayerPage: View {
                 if e.playbackRate >= 2 { lockedBoost = true } else { lockedBoost = false; playbackRate = Double(e.playbackRate) }
             }
         }
-        lastNowPlaying = -10
+        playbackReports.lastNowPlaying = -10
         refreshNowPlaying(now())
     }
 
 
     private func refreshNowPlaying(_ t: Double) {
-        guard canControlPlayback, abs(t - lastNowPlaying) >= 1 else { return }
-        lastNowPlaying = t
+        guard canControlPlayback, abs(t - playbackReports.lastNowPlaying) >= 1 else { return }
+        playbackReports.lastNowPlaying = t
 
         guard DDPlayback.bgPlay else {
             if DDRemoteOwner.instance == playbackID { clearRemote() }
@@ -2434,7 +2478,7 @@ struct PlayerPage: View {
 
     private func togglePlay() {
         guard canControlPlayback else { return }
-        defer { lastNowPlaying = -10; refreshNowPlaying(vlc?.current ?? seamAudio.currentMediaTime ?? player?.currentTime().seconds ?? current) }
+        defer { playbackReports.lastNowPlaying = -10; refreshNowPlaying(vlc?.current ?? seamAudio.currentMediaTime ?? player?.currentTime().seconds ?? current) }
         if let v = vlc {
             if isPlaying { v.pause() } else { v.resume() }
             isPlaying = v.isPlaying; userPaused = !isPlaying
@@ -2473,8 +2517,8 @@ struct PlayerPage: View {
 
 
         if playbackIsActive {
-            lastReportedStreamPlayhead = nil
-            streamPlayheadVideoID = id
+            playbackReports.lastReportedStreamPlayhead = nil
+            playbackReports.streamPlayheadVideoID = id
             reportStreamPlayhead(pos, force: true)
         }
         seekGen &+= 1

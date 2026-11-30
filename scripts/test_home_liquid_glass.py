@@ -37,12 +37,17 @@ class HomeLiquidGlassTests(unittest.TestCase):
         self.assertIn("glassEffect(.regular.interactive(), in: .capsule)", self.picker)
         self.assertNotIn("Color.primary.opacity(0.06)", self.picker)
 
-    def test_selection_animation_and_scrubbing_behaviors_are_present(self):
-        for token in ("matchedGeometryEffect", "DragGesture", "scrubCenter", "nearestOption", "scrollDisabled(isScrubbing)",
-                      "horizontalStretch", "isScrubbing ? 0.026 : 0", ".spring(response:", "reduceMotion"):
+    def test_selection_animation_and_low_cost_interaction_are_present(self):
+        for token in ("matchedGeometryEffect", "Button { choose(option) }", "horizontalStretch",
+                      ".scaleEffect(x: 1 + horizontalStretch", ".spring(response:", "reduceMotion"):
             self.assertIn(token, self.picker)
         self.assertIn("withAnimation(selectionAnimation)", self.picker)
         self.assertIn("guard !reduceMotion else { return }", self.picker)
+        self.assertNotIn("GeometryReader", self.picker)
+        self.assertNotIn("PreferenceKey", self.picker)
+        self.assertNotIn("onPreferenceChange", self.picker)
+        self.assertNotIn("DragGesture", self.picker)
+        self.assertNotIn("scrubCenter", self.picker)
 
     def test_home_rows_and_accessibility_identifiers_are_preserved(self):
         self.assertIn("DYLiquidGlassSegmentedPicker(options: DYListKind.allCases", self.mine)
