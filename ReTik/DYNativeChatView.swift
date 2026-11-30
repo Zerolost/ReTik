@@ -165,7 +165,8 @@ final class DYNativeChatModel: ObservableObject {
             guard !Task.isCancelled, conversationID == id, generation == requestedGeneration, activeBridge === requestedBridge else { return }
             merge(page.messages)
             if oldestIndex == 0 { oldestIndex = page.messages.map(\.index).min() ?? 0; hasMore = page.hasMore }
-            if let bridge = activeBridge { resolveSenderAvatars(page.messages, conversation: c, bridge: bridge) }
+            resolveSenderAvatars(page.messages, conversation: c,
+                                 binding: ChatBinding(conversationID: id, generation: requestedGeneration, bridge: requestedBridge))
             error = nil
             DYLiveModel.log("DDNATIVECHAT msgs conv=\(id.suffix(6)) n=\(page.messages.count) total=\(messages.count) ms=\(Int(Date().timeIntervalSince(t0) * 1000))")
         } catch {
